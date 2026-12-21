@@ -44,7 +44,7 @@ class TomatoLiveApplicationTest {
         ResponseEntity<String> response = restTemplate.getForEntity("/actuator/health", String.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).contains("\"status\":\"UP\"");
+        assertThat(response.getBody()).isEqualTo("{\"status\":\"UP\"}");
     }
 
     @Test

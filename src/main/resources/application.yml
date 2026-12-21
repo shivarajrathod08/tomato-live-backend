@@ -3,7 +3,7 @@ spring:
     name: tomato-live
 
 server:
-  port: ${SERVER_PORT:8080}
+  port: ${PORT:${SERVER_PORT:8080}}
 
 management:
   endpoints:
