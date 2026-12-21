@@ -24,7 +24,8 @@ import org.springframework.http.ResponseEntity;
                 "tomato.database.url=jdbc:postgresql://localhost:5432/tomatolive",
                 "tomato.database.username=test-db-user",
                 "tomato.database.password=test-only-db-password",
-                "management.health.db.enabled=false"
+                "management.health.db.enabled=false",
+                "spring.flyway.enabled=false"
         })
 class TomatoLiveApplicationTest {
 

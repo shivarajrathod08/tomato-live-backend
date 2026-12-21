@@ -3,6 +3,7 @@ package com.tomatolive.shared.config;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.Arrays;
+import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.Location;
 import org.junit.jupiter.api.Test;
@@ -36,6 +37,7 @@ class FlywayAutoConfigurationTest {
             Flyway flyway = context.getBean(Flyway.class);
             var configuration = flyway.getConfiguration();
 
+            assertThat(configuration.getDataSource()).isSameAs(context.getBean(DataSource.class));
             assertThat(Arrays.stream(configuration.getLocations())
                     .map(Location::getDescriptor)
                     .toList()).containsExactly("classpath:db/migration");
