@@ -49,6 +49,17 @@ public class GlobalExceptionHandler {
                 details);
     }
 
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ApiError> handleUnexpectedException(
+            Exception exception, HttpServletRequest request) {
+        return buildError(
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "An unexpected error occurred.",
+                request,
+                List.of());
+    }
+
     private ResponseEntity<ApiError> buildError(
             HttpStatus status,
             String code,
