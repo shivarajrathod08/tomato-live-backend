@@ -1,8 +1,11 @@
 package com.tomatolive.shared.exception;
 
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -74,6 +77,25 @@ class GlobalExceptionHandlerTest {
                 .andExpect(jsonPath("$.details", contains("quantity: must be at least 1")));
     }
 
+    @Test
+    void returnsSafeStandardizedErrorForUnexpectedException() throws Exception {
+        MockMvc mockMvc = buildMockMvc();
+
+        mockMvc.perform(get("/api/test/unexpected"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.timestamp").value("2026-12-21T10:00:00Z"))
+                .andExpect(jsonPath("$.status").value(500))
+                .andExpect(jsonPath("$.error").value("INTERNAL_SERVER_ERROR"))
+                .andExpect(jsonPath("$.message").value("An unexpected error occurred."))
+                .andExpect(jsonPath("$.path").value("/api/test/unexpected"))
+                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+                .andExpect(jsonPath("$.details").isArray())
+                .andExpect(jsonPath("$.details").isEmpty())
+                .andExpect(content().string(not(containsString("SELECT"))))
+                .andExpect(content().string(not(containsString("whsec_internal"))))
+                .andExpect(content().string(not(containsString("IllegalStateException"))));
+    }
+
     private MockMvc buildMockMvc() {
         return MockMvcBuilders.standaloneSetup(new FailingController())
                 .setControllerAdvice(new GlobalExceptionHandler(FIXED_CLOCK))
@@ -98,6 +120,11 @@ class GlobalExceptionHandlerTest {
         @PostMapping("/api/test/validate")
         String validate(@Valid @RequestBody SampleRequest request) {
             return request.name();
+        }
+
+        @GetMapping("/api/test/unexpected")
+        String throwUnexpected() {
+            throw new IllegalStateException("SELECT * FROM users WHERE secret='whsec_internal'");
         }
     }
 }
