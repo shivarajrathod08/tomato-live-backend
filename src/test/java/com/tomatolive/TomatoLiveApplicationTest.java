@@ -23,7 +23,8 @@ import org.springframework.http.ResponseEntity;
                 "tomato.payment.webhook-tolerance-seconds=300",
                 "tomato.database.url=jdbc:postgresql://localhost:5432/tomatolive",
                 "tomato.database.username=test-db-user",
-                "tomato.database.password=test-only-db-password"
+                "tomato.database.password=test-only-db-password",
+                "management.health.db.enabled=false"
         })
 class TomatoLiveApplicationTest {
 

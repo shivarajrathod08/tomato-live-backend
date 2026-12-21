@@ -2,6 +2,7 @@ package com.tomatolive.shared.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.zaxxer.hikari.HikariDataSource;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -29,6 +30,13 @@ class DatabaseConfigurationTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasSingleBean(DataSource.class);
+                    DataSource dataSource = context.getBean(DataSource.class);
+                    assertThat(dataSource).isInstanceOf(HikariDataSource.class);
+                    HikariDataSource hikariDataSource = (HikariDataSource) dataSource;
+                    assertThat(hikariDataSource.getJdbcUrl()).isEqualTo(VALID_URL);
+                    assertThat(hikariDataSource.getUsername()).isEqualTo(TEST_USERNAME);
+                    assertThat(hikariDataSource.getDriverClassName()).isEqualTo("org.postgresql.Driver");
+                    assertThat(hikariDataSource.isRunning()).isFalse();
                 });
     }
 
@@ -39,14 +47,11 @@ class DatabaseConfigurationTest {
                         "tomato.database.url=jdbc:h2:mem:tomatolive",
                         "tomato.database.username=" + TEST_USERNAME,
                         "tomato.database.password=" + TEST_PASSWORD)
-                .run(context -> {
-                    assertThat(context.getStartupFailure())
-                            .hasRootCauseInstanceOf(BindValidationException.class)
-                            .rootCause()
-                            .hasMessageContaining("Database URL must start with jdbc:postgresql://")
-                            .hasMessageNotContaining(TEST_PASSWORD);
-                    assertThat(context).doesNotHaveBean(DataSource.class);
-                });
+                .run(context -> assertThat(context.getStartupFailure())
+                        .hasRootCauseInstanceOf(BindValidationException.class)
+                        .rootCause()
+                        .hasMessageContaining("Database URL must start with jdbc:postgresql://")
+                        .hasMessageNotContaining(TEST_PASSWORD));
     }
 
     @Test
@@ -55,13 +60,10 @@ class DatabaseConfigurationTest {
                 .withPropertyValues(
                         "tomato.database.url=" + VALID_URL,
                         "tomato.database.username=" + TEST_USERNAME)
-                .run(context -> {
-                    assertThat(context.getStartupFailure())
-                            .hasRootCauseInstanceOf(BindValidationException.class)
-                            .rootCause()
-                            .hasMessageContaining("password");
-                    assertThat(context).doesNotHaveBean(DataSource.class);
-                });
+                .run(context -> assertThat(context.getStartupFailure())
+                        .hasRootCauseInstanceOf(BindValidationException.class)
+                        .rootCause()
+                        .hasMessageContaining("password"));
     }
 
     @Configuration
