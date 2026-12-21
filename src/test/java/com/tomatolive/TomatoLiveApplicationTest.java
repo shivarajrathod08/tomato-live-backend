@@ -20,7 +20,10 @@ import org.springframework.http.ResponseEntity;
                 "tomato.security.jwt-secret=test-only-jwt-secret-value-at-least-32-bytes",
                 "tomato.security.jwt-expiration-seconds=3600",
                 "tomato.payment.webhook-secret=test-only-webhook-secret-value",
-                "tomato.payment.webhook-tolerance-seconds=300"
+                "tomato.payment.webhook-tolerance-seconds=300",
+                "tomato.database.url=jdbc:postgresql://localhost:5432/tomatolive",
+                "tomato.database.username=test-db-user",
+                "tomato.database.password=test-only-db-password"
         })
 class TomatoLiveApplicationTest {
 

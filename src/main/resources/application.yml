@@ -21,3 +21,7 @@ tomato:
   payment:
     webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}
     webhook-tolerance-seconds: ${PAYMENT_WEBHOOK_TOLERANCE_SECONDS:300}
+  database:
+    url: ${DB_URL:}
+    username: ${DB_USERNAME:}
+    password: ${DB_PASSWORD:}
