@@ -1,17 +1,25 @@
 package com.tomatolive.shared.exception;
 
+import static org.hamcrest.Matchers.contains;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 class GlobalExceptionHandlerTest {
@@ -21,9 +29,7 @@ class GlobalExceptionHandlerTest {
 
     @Test
     void returnsStandardizedJsonErrorForApiException() throws Exception {
-        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new FailingController())
-                .setControllerAdvice(new GlobalExceptionHandler(FIXED_CLOCK))
-                .build();
+        MockMvc mockMvc = buildMockMvc();
 
         mockMvc.perform(get("/api/test/conflict"))
                 .andExpect(status().isConflict())
@@ -37,12 +43,61 @@ class GlobalExceptionHandlerTest {
                 .andExpect(jsonPath("$.details").isEmpty());
     }
 
+    @Test
+    void returnsStandardizedValidationErrorWithSortedFieldDetails() throws Exception {
+        MockMvc mockMvc = buildMockMvc();
+
+        mockMvc.perform(post("/api/test/validate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quantity\":0,\"name\":\"   \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").value("2026-12-21T10:00:00Z"))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Request validation failed."))
+                .andExpect(jsonPath("$.path").value("/api/test/validate"))
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.details", contains(
+                        "name: must not be blank",
+                        "quantity: must be at least 1")));
+    }
+
+    @Test
+    void includesOnlyInvalidFieldsInValidationErrorDetails() throws Exception {
+        MockMvc mockMvc = buildMockMvc();
+
+        mockMvc.perform(post("/api/test/validate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Margherita\",\"quantity\":0}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.details", contains("quantity: must be at least 1")));
+    }
+
+    private MockMvc buildMockMvc() {
+        return MockMvcBuilders.standaloneSetup(new FailingController())
+                .setControllerAdvice(new GlobalExceptionHandler(FIXED_CLOCK))
+                .build();
+    }
+
+    record SampleRequest(
+            @NotBlank(message = "must not be blank")
+            String name,
+            @Min(value = 1, message = "must be at least 1")
+            int quantity) {
+    }
+
     @RestController
     static class FailingController {
 
         @GetMapping("/api/test/conflict")
         String throwConflict() {
             throw new ApiException(HttpStatus.CONFLICT, "OFFER_EXPIRED", "This offer has expired.");
+        }
+
+        @PostMapping("/api/test/validate")
+        String validate(@Valid @RequestBody SampleRequest request) {
+            return request.name();
         }
     }
 }
