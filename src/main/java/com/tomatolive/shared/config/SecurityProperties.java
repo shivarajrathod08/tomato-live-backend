@@ -19,7 +19,15 @@ public record SecurityProperties(
 
     @AssertTrue(message = "JWT secret must be at least 32 UTF-8 bytes.")
     public boolean isJwtSecretLongEnough() {
-        return jwtSecret != null
-                && jwtSecret.getBytes(StandardCharsets.UTF_8).length >= MIN_JWT_SECRET_BYTES;
+        if (jwtSecret == null || jwtSecret.isBlank()) {
+            return true;
+        }
+        return jwtSecret.getBytes(StandardCharsets.UTF_8).length >= MIN_JWT_SECRET_BYTES;
+    }
+
+    @Override
+    public String toString() {
+        return "SecurityProperties[jwtSecret=[REDACTED], jwtExpirationSeconds="
+                + jwtExpirationSeconds + "]";
     }
 }
