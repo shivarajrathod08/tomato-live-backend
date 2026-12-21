@@ -25,15 +25,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ApiError> handleApiException(
             ApiException exception, HttpServletRequest request) {
-        ApiError body = new ApiError(
-                Instant.now(clock),
-                exception.getStatus().value(),
-                exception.getStatus().name(),
-                exception.getMessage(),
-                request.getRequestURI(),
+        return buildError(
+                exception.getStatus(),
                 exception.getCode(),
+                exception.getMessage(),
+                request,
                 List.of());
-        return ResponseEntity.status(exception.getStatus()).body(body);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -41,17 +38,35 @@ public class GlobalExceptionHandler {
             MethodArgumentNotValidException exception, HttpServletRequest request) {
         List<String> details = exception.getBindingResult().getFieldErrors().stream()
                 .sorted(Comparator.comparing(FieldError::getField)
-                        .thenComparing(error -> Objects.requireNonNullElse(error.getDefaultMessage(), "")))
-                .map(error -> error.getField() + ": " + Objects.requireNonNullElse(error.getDefaultMessage(), ""))
+                        .thenComparing(this::defaultMessage))
+                .map(error -> error.getField() + ": " + defaultMessage(error))
                 .toList();
+        return buildError(
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "Request validation failed.",
+                request,
+                details);
+    }
+
+    private ResponseEntity<ApiError> buildError(
+            HttpStatus status,
+            String code,
+            String message,
+            HttpServletRequest request,
+            List<String> details) {
         ApiError body = new ApiError(
                 Instant.now(clock),
-                HttpStatus.BAD_REQUEST.value(),
-                HttpStatus.BAD_REQUEST.name(),
-                "Request validation failed.",
+                status.value(),
+                status.name(),
+                message,
                 request.getRequestURI(),
-                "VALIDATION_ERROR",
+                code,
                 details);
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
+        return ResponseEntity.status(status).body(body);
+    }
+
+    private String defaultMessage(FieldError error) {
+        return Objects.requireNonNullElse(error.getDefaultMessage(), "");
     }
 }
