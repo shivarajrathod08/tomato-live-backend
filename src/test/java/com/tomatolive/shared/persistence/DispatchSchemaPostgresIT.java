@@ -102,6 +102,7 @@ class DispatchSchemaPostgresIT {
                 UUID orderId1 = UUID.randomUUID();
                 UUID orderId2 = UUID.randomUUID();
                 UUID acceptedOfferId = UUID.randomUUID();
+                UUID secondAcceptedOfferId = UUID.randomUUID();
                 UUID pendingOfferId = UUID.randomUUID();
 
                 Instant createdAt = Instant.parse("2026-12-22T07:00:00Z");
@@ -121,33 +122,59 @@ class DispatchSchemaPostgresIT {
                 insertOrder(connection, orderId2, customerId, restaurantId, "disp-idem-2", "fp-2");
 
                 insertOffer(connection, acceptedOfferId, orderId1, riderId1, "ACCEPTED", new BigDecimal("0.00"), createdAt, expiresAt);
+                insertOffer(connection, secondAcceptedOfferId, orderId1, riderId2, "ACCEPTED", new BigDecimal("99999999.99"), createdAt, expiresAt);
                 insertOffer(connection, pendingOfferId, orderId2, riderId2, "PENDING", new BigDecimal("1250.50"), createdAt, expiresAt);
 
                 insertAssignment(connection, UUID.randomUUID(), orderId1, riderId1, acceptedOfferId, "ACTIVE");
 
                 assertSqlState(connection, "23503", () -> insertAssignment(
-                        connection, UUID.randomUUID(), orderId2, riderId1, acceptedOfferId, "ACTIVE"));
+                        connection, UUID.randomUUID(), orderId2, riderId2, secondAcceptedOfferId, "ACTIVE"));
                 assertSqlState(connection, "23503", () -> insertAssignment(
-                        connection, UUID.randomUUID(), orderId1, riderId2, acceptedOfferId, "ACTIVE"));
+                        connection, UUID.randomUUID(), orderId1, riderId1, secondAcceptedOfferId, "CANCELLED"));
                 assertSqlState(connection, "23505", () -> insertAssignment(
                         connection, UUID.randomUUID(), orderId1, riderId1, acceptedOfferId, "CANCELLED"));
+                assertSqlState(connection, "23505", () -> insertAssignment(
+                        connection, UUID.randomUUID(), orderId1, riderId2, secondAcceptedOfferId, "ACTIVE"));
                 assertSqlState(connection, "23505", () -> insertOffer(
                         connection, UUID.randomUUID(), orderId2, riderId1, "PENDING", new BigDecimal("500.00"), createdAt, expiresAt));
 
                 assertSqlState(connection, "23514", () -> insertOffer(
+                        connection, UUID.randomUUID(), orderId2, riderId1, "UNKNOWN", new BigDecimal("100.00"), createdAt, expiresAt));
+                assertSqlState(connection, "23514", () -> insertOffer(
                         connection, UUID.randomUUID(), orderId2, riderId1, "EXPIRED", new BigDecimal("-0.01"), createdAt, expiresAt));
                 assertSqlState(connection, "23514", () -> insertRawDistanceOffer(
                         connection, UUID.randomUUID(), orderId2, riderId1, "EXPIRED", "'NaN'::numeric", createdAt, expiresAt));
-                assertSqlState(connection, "23514", () -> insertRawDistanceOffer(
+                assertSqlState(connection, "22003", () -> insertRawDistanceOffer(
                         connection, UUID.randomUUID(), orderId2, riderId1, "EXPIRED", "'Infinity'::numeric", createdAt, expiresAt));
-                assertSqlState(connection, "23514", () -> insertRawDistanceOffer(
+                assertSqlState(connection, "22003", () -> insertRawDistanceOffer(
                         connection, UUID.randomUUID(), orderId2, riderId1, "EXPIRED", "'-Infinity'::numeric", createdAt, expiresAt));
+                assertSqlState(connection, "22003", () -> insertOffer(
+                        connection, UUID.randomUUID(), orderId2, riderId1, "EXPIRED", new BigDecimal("100000000.00"), createdAt, expiresAt));
                 assertSqlState(connection, "23514", () -> insertOffer(
                         connection, UUID.randomUUID(), orderId2, riderId1, "EXPIRED", new BigDecimal("100.00"), expiresAt, createdAt));
+
+                assertSqlState(connection, "23514", () -> insertAssignment(
+                        connection, UUID.randomUUID(), orderId1, riderId2, secondAcceptedOfferId, "INVALID"));
+                assertSqlState(connection, "23514", () -> insertReleasedAssignment(
+                        connection, UUID.randomUUID(), orderId1, riderId2, secondAcceptedOfferId, "CANCELLED", expiresAt, createdAt));
 
                 insertOutboxEvent(connection, UUID.randomUUID(), "ORDER", orderId1, "ORDER_READY_FOR_DISPATCH", "{\"orderId\":\"test\"}");
                 assertSqlState(connection, "23505", () -> insertOutboxEvent(
                         connection, UUID.randomUUID(), "ORDER", orderId1, "ORDER_READY_FOR_DISPATCH", "{\"orderId\":\"dup\"}"));
+                assertSqlState(connection, "23514", () -> insertOutboxRow(
+                        connection, UUID.randomUUID(), "   ", orderId2, "EVT", "PENDING", 0, null));
+                assertSqlState(connection, "23514", () -> insertOutboxRow(
+                        connection, UUID.randomUUID(), "ORDER", orderId2, "   ", "PENDING", 0, null));
+                assertSqlState(connection, "23514", () -> insertOutboxRow(
+                        connection, UUID.randomUUID(), "ORDER", orderId2, "EVT_BAD_STATUS", "DEAD", 0, null));
+                assertSqlState(connection, "23514", () -> insertOutboxRow(
+                        connection, UUID.randomUUID(), "ORDER", orderId2, "EVT_NEG_ATTEMPTS", "PENDING", -1, null));
+                assertSqlState(connection, "23514", () -> insertOutboxRow(
+                        connection, UUID.randomUUID(), "ORDER", orderId2, "EVT_BLANK_LOCK", "PROCESSING", 1, "   "));
+
+                assertSqlState(connection, "23503", () -> deleteById(connection, "dispatch_offers", acceptedOfferId));
+                assertSqlState(connection, "23503", () -> deleteById(connection, "orders", orderId1));
+                assertSqlState(connection, "23503", () -> deleteById(connection, "riders", riderId1));
             } finally {
                 connection.rollback();
             }
@@ -324,6 +351,61 @@ class DispatchSchemaPostgresIT {
             statement.setObject(3, aggregateId);
             statement.setString(4, eventType);
             statement.setString(5, jsonPayload);
+            statement.executeUpdate();
+        }
+    }
+
+    private static void insertReleasedAssignment(
+            Connection connection,
+            UUID id,
+            UUID orderId,
+            UUID riderId,
+            UUID offerId,
+            String status,
+            Instant assignedAt,
+            Instant releasedAt) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO rider_assignments "
+                        + "(id, order_id, rider_id, offer_id, status, assigned_at, released_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+            statement.setObject(1, id);
+            statement.setObject(2, orderId);
+            statement.setObject(3, riderId);
+            statement.setObject(4, offerId);
+            statement.setString(5, status);
+            statement.setTimestamp(6, Timestamp.from(assignedAt));
+            statement.setTimestamp(7, Timestamp.from(releasedAt));
+            statement.executeUpdate();
+        }
+    }
+
+    private static void insertOutboxRow(
+            Connection connection,
+            UUID id,
+            String aggregateType,
+            UUID aggregateId,
+            String eventType,
+            String status,
+            int attempts,
+            String lockedBy) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO outbox_events "
+                        + "(id, aggregate_type, aggregate_id, event_type, payload, status, attempts, locked_by) "
+                        + "VALUES (?, ?, ?, ?, '{}'::jsonb, ?, ?, ?)")) {
+            statement.setObject(1, id);
+            statement.setString(2, aggregateType);
+            statement.setObject(3, aggregateId);
+            statement.setString(4, eventType);
+            statement.setString(5, status);
+            statement.setInt(6, attempts);
+            statement.setString(7, lockedBy);
+            statement.executeUpdate();
+        }
+    }
+
+    private static void deleteById(Connection connection, String table, UUID id) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("DELETE FROM " + table + " WHERE id = ?")) {
+            statement.setObject(1, id);
             statement.executeUpdate();
         }
     }
