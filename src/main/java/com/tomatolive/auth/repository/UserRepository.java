@@ -1,6 +1,8 @@
 package com.tomatolive.auth.repository;
 
 import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -27,5 +29,17 @@ public class UserRepository {
                 passwordHash,
                 role,
                 createdAt);
+    }
+
+    public Optional<UserCredentials> findByEmail(String normalizedEmail) {
+        List<UserCredentials> users = jdbcTemplate.query(
+                "SELECT id, email, password_hash, role FROM users WHERE LOWER(email) = ?",
+                (resultSet, rowNum) -> new UserCredentials(
+                        resultSet.getObject("id", UUID.class),
+                        resultSet.getString("email"),
+                        resultSet.getString("password_hash"),
+                        resultSet.getString("role")),
+                normalizedEmail);
+        return users.stream().findFirst();
     }
 }

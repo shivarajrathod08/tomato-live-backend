@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tomatolive.auth.repository.UserCredentials;
 import com.tomatolive.auth.repository.UserRepository;
 import com.tomatolive.customer.repository.CustomerRepository;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +25,7 @@ import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.Mac;
@@ -129,6 +131,15 @@ class AuthLoginContractTest {
                 anyString(),
                 anyString(),
                 any(OffsetDateTime.class));
+        when(userRepository.findByEmail(anyString())).thenAnswer(invocation -> {
+            String email = invocation.getArgument(0);
+            StoredUser user = registeredUsers.get(email);
+            if (user == null) {
+                return Optional.empty();
+            }
+            return Optional.of(new UserCredentials(
+                    user.id(), user.email(), user.passwordHash(), user.role()));
+        });
     }
 
     @Test
@@ -211,7 +222,7 @@ class AuthLoginContractTest {
         String rawPassword = "strong-password-123";
         String wrongPassword = "wrong-password-999";
         registerCustomer("Alice", "alice.auth@example.com", rawPassword);
-        reset(userRepository);
+        clearInvocations(userRepository);
 
         ResponseEntity<String> unknownEmailResponse = postLogin(
                 loginPayload("nobody@example.com", rawPassword));
