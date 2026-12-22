@@ -1,6 +1,7 @@
 package com.tomatolive.order;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,6 +14,10 @@ import com.nimbusds.jwt.SignedJWT;
 import com.tomatolive.shared.persistence.IdentitySchemaPostgresIT;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -26,6 +31,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -101,6 +107,9 @@ class OrderCreationPostgresIT {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private DataSource dataSource;
+
     private UUID customerOneUserId;
     private UUID customerOneId;
     private UUID customerTwoUserId;
@@ -127,6 +136,20 @@ class OrderCreationPostgresIT {
                 17.40,
                 78.50);
         jdbcTemplate.update(
+                "INSERT INTO menu_items (id, restaurant_id, name, price, available) VALUES (?, ?, ?, ?, ?)",
+                PIZZA_ITEM_ID,
+                RESTAURANT_ID,
+                "Margherita Pizza",
+                new BigDecimal("199.50"),
+                true);
+        jdbcTemplate.update(
+                "INSERT INTO menu_items (id, restaurant_id, name, price, available) VALUES (?, ?, ?, ?, ?)",
+                DRINK_ITEM_ID,
+                RESTAURANT_ID,
+                "Masala Lemonade",
+                new BigDecimal("49.25"),
+                true);
+        jdbcTemplate.update(
                 "INSERT INTO customers (id, user_id, name) VALUES (?, ?, ?)",
                 customerOneId,
                 customerOneUserId,
@@ -144,6 +167,7 @@ class OrderCreationPostgresIT {
         jdbcTemplate.execute("DELETE FROM order_status_history");
         jdbcTemplate.execute("DELETE FROM order_items");
         jdbcTemplate.execute("DELETE FROM orders");
+        jdbcTemplate.execute("DELETE FROM menu_items");
         jdbcTemplate.execute("DELETE FROM customers");
         jdbcTemplate.execute("DELETE FROM restaurants");
         jdbcTemplate.execute("DELETE FROM users");
@@ -284,6 +308,104 @@ class OrderCreationPostgresIT {
         assertThat(countRows("order_items")).isEqualTo(2);
         assertThat(countRows("order_status_history")).isEqualTo(1);
         assertThat(countRows("outbox_events")).isZero();
+    }
+
+    @Test
+    void verifiesMenuSchemaConstraintsAndFlywayHistory() throws SQLException {
+        List<String> history = jdbcTemplate.queryForList(
+                "SELECT version || ':' || script || ':' || success::text "
+                        + "FROM flyway_schema_history WHERE version IN ('1', '2', '3', '4', '5', '6') "
+                        + "ORDER BY version",
+                String.class);
+        assertThat(history).containsExactly(
+                "1:V1__create_identity_schema.sql:true",
+                "2:V2__create_order_schema.sql:true",
+                "3:V3__create_payment_schema.sql:true",
+                "4:V4__create_dispatch_schema.sql:true",
+                "5:V5__create_menu_schema.sql:true",
+                "6:V6__reject_nan_menu_item_price.sql:true");
+
+        List<String> columns = jdbcTemplate.queryForList(
+                "SELECT column_name || ':' || data_type FROM information_schema.columns "
+                        + "WHERE table_schema = 'public' AND table_name = 'menu_items' "
+                        + "ORDER BY column_name",
+                String.class);
+        assertThat(columns).containsExactly(
+                "available:boolean",
+                "created_at:timestamp with time zone",
+                "id:uuid",
+                "name:character varying",
+                "price:numeric",
+                "restaurant_id:uuid",
+                "updated_at:timestamp with time zone");
+
+        List<String> precisionScale = jdbcTemplate.queryForList(
+                "SELECT numeric_precision || ',' || numeric_scale FROM information_schema.columns "
+                        + "WHERE table_schema = 'public' AND table_name = 'menu_items' AND column_name = 'price'",
+                String.class);
+        assertThat(precisionScale).containsExactly("12,2");
+
+        List<String> foreignKeys = jdbcTemplate.queryForList(
+                "SELECT conname || ':' || confdeltype::text FROM pg_constraint "
+                        + "WHERE contype = 'f' AND conrelid = 'menu_items'::regclass ORDER BY conname",
+                String.class);
+        assertThat(foreignKeys).containsExactly("fk_menu_items_restaurant:r");
+
+        List<String> indexes = jdbcTemplate.queryForList(
+                "SELECT indexname FROM pg_indexes "
+                        + "WHERE schemaname = 'public' AND indexname = 'idx_menu_items_restaurant_id'",
+                String.class);
+        assertThat(indexes).containsExactly("idx_menu_items_restaurant_id");
+
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                assertSqlState(connection, "23514", () -> insertMenuItemSql(
+                        connection, UUID.randomUUID(), RESTAURANT_ID, "   ", "10.00"));
+                assertSqlState(connection, "23514", () -> insertMenuItemSql(
+                        connection, UUID.randomUUID(), RESTAURANT_ID, "Neg Price", "-0.01"));
+                assertSqlState(connection, "23514", () -> insertMenuItemSql(
+                        connection, UUID.randomUUID(), RESTAURANT_ID, "NaN Price", "NaN"));
+                assertSqlState(connection, "23503", () -> {
+                    try (PreparedStatement statement = connection.prepareStatement(
+                            "DELETE FROM restaurants WHERE id = ?")) {
+                        statement.setObject(1, RESTAURANT_ID);
+                        statement.executeUpdate();
+                    }
+                });
+            } finally {
+                connection.rollback();
+            }
+        }
+    }
+
+    private void insertMenuItemSql(
+            Connection connection, UUID id, UUID restaurantId, String name, String priceLiteral)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO menu_items (id, restaurant_id, name, price, available) "
+                        + "VALUES (?, ?, ?, ?::numeric, true)")) {
+            statement.setObject(1, id);
+            statement.setObject(2, restaurantId);
+            statement.setString(3, name);
+            statement.setString(4, priceLiteral);
+            statement.executeUpdate();
+        }
+    }
+
+    private void assertSqlState(Connection connection, String expectedState, SqlAction action)
+            throws SQLException {
+        Savepoint savepoint = connection.setSavepoint();
+        assertThatThrownBy(action::run)
+                .isInstanceOf(SQLException.class)
+                .satisfies(error -> assertThat(((SQLException) error).getSQLState()).isEqualTo(expectedState));
+        connection.rollback(savepoint);
+        connection.releaseSavepoint(savepoint);
+    }
+
+    @FunctionalInterface
+    interface SqlAction {
+        void run() throws SQLException;
     }
 
     private void insertUser(UUID id, String email, String role) {
