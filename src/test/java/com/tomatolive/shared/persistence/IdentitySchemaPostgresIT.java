@@ -29,7 +29,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 @Tag("postgres")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 @EnabledIfEnvironmentVariable(named = "TEST_DB_URL", matches = "jdbc:postgresql://.+")
-class IdentitySchemaPostgresIT {
+public class IdentitySchemaPostgresIT {
 
     private static final String ALLOWED_DATABASE_NAME = "tomato_live_test";
     private static final Set<String> ALLOWED_LOOPBACK_HOSTS = Set.of("127.0.0.1", "localhost", "::1");
@@ -346,7 +346,7 @@ class IdentitySchemaPostgresIT {
         }
     }
 
-    static String validateTestDbUrl(String url) {
+    public static String validateTestDbUrl(String url) {
         if (url == null || !url.startsWith("jdbc:postgresql://")) {
             throw new IllegalArgumentException(
                     "TEST_DB_URL must use jdbc:postgresql:// with a loopback host and database "
