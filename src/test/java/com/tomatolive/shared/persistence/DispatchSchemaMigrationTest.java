@@ -50,14 +50,15 @@ class DispatchSchemaMigrationTest {
                 .containsPattern("\\border_id\\s+uuid\\s+not\\s+null\\b")
                 .containsPattern("\\brider_id\\s+uuid\\s+not\\s+null\\b")
                 .containsPattern("\\bstatus\\s+varchar\\(\\d+\\)\\s+not\\s+null\\b")
-                .containsPattern("\\bdistance_meters\\s+double\\s+precision\\s+not\\s+null\\b")
+                .containsPattern("\\bdistance_meters\\s+numeric\\(10,\\s*2\\)\\s+not\\s+null\\b")
                 .containsPattern("\\bexpires_at\\s+timestamptz\\s+not\\s+null\\b")
                 .containsPattern("\\bresponded_at\\s+timestamptz\\b")
                 .containsPattern("\\bcreated_at\\s+timestamptz\\s+not\\s+null\\b")
+                .containsPattern("unique\\s*\\(\\s*id\\s*,\\s*order_id\\s*,\\s*rider_id\\s*\\)")
                 .containsPattern("foreign\\s+key\\s*\\(\\s*order_id\\s*\\)\\s*references\\s+orders\\s*\\(\\s*id\\s*\\)\\s+on\\s+delete\\s+restrict")
                 .containsPattern("foreign\\s+key\\s*\\(\\s*rider_id\\s*\\)\\s*references\\s+riders\\s*\\(\\s*id\\s*\\)\\s+on\\s+delete\\s+restrict")
                 .containsPattern("check\\s*\\(\\s*status\\s+in\\s*\\(\\s*'pending'\\s*,\\s*'accepted'\\s*,\\s*'rejected'\\s*,\\s*'expired'\\s*,\\s*'cancelled'\\s*\\)\\s*\\)")
-                .containsPattern("check\\s*\\(\\s*distance_meters\\s*>=\\s*0\\s*\\)")
+                .containsPattern("check\\s*\\(\\s*distance_meters\\s+between\\s+0\\s+and\\s+99999999\\.99\\s*\\)")
                 .containsPattern("check\\s*\\(\\s*expires_at\\s*>\\s*created_at\\s*\\)")
                 .doesNotContain("on delete cascade");
 
@@ -104,7 +105,7 @@ class DispatchSchemaMigrationTest {
                 .containsPattern("unique\\s*\\(\\s*offer_id\\s*\\)")
                 .containsPattern("foreign\\s+key\\s*\\(\\s*order_id\\s*\\)\\s*references\\s+orders\\s*\\(\\s*id\\s*\\)\\s+on\\s+delete\\s+restrict")
                 .containsPattern("foreign\\s+key\\s*\\(\\s*rider_id\\s*\\)\\s*references\\s+riders\\s*\\(\\s*id\\s*\\)\\s+on\\s+delete\\s+restrict")
-                .containsPattern("foreign\\s+key\\s*\\(\\s*offer_id\\s*\\)\\s*references\\s+dispatch_offers\\s*\\(\\s*id\\s*\\)\\s+on\\s+delete\\s+restrict")
+                .containsPattern("foreign\\s+key\\s*\\(\\s*offer_id\\s*,\\s*order_id\\s*,\\s*rider_id\\s*\\)\\s*references\\s+dispatch_offers\\s*\\(\\s*id\\s*,\\s*order_id\\s*,\\s*rider_id\\s*\\)\\s+on\\s+delete\\s+restrict")
                 .containsPattern("check\\s*\\(\\s*status\\s+in\\s*\\(\\s*'active'\\s*,\\s*'completed'\\s*,\\s*'cancelled'\\s*\\)\\s*\\)")
                 .containsPattern("check\\s*\\(\\s*released_at\\s+is\\s+null\\s+or\\s+released_at\\s*>=\\s*assigned_at\\s*\\)")
                 .doesNotContain("on delete cascade");
