@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Objects;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -47,6 +48,17 @@ public class GlobalExceptionHandler {
                 "Request validation failed.",
                 request,
                 details);
+    }
+
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<ApiError> handleAccessDeniedException(
+            AccessDeniedException exception, HttpServletRequest request) {
+        return buildError(
+                HttpStatus.FORBIDDEN,
+                "FORBIDDEN",
+                "Access denied.",
+                request,
+                List.of());
     }
 
     @ExceptionHandler(Exception.class)
