@@ -1,21 +1,38 @@
 package com.tomatolive.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.when;
 
+import com.tomatolive.auth.repository.UserRepository;
+import com.tomatolive.customer.repository.CustomerRepository;
 import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.util.PSQLException;
+import org.postgresql.util.PSQLState;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -34,6 +51,40 @@ class AuthRegistrationContractTest {
 
     @Autowired
     private TestRestTemplate restTemplate;
+
+    @MockitoBean
+    private UserRepository userRepository;
+
+    @MockitoBean
+    private CustomerRepository customerRepository;
+
+    @MockitoBean
+    private PlatformTransactionManager transactionManager;
+
+    private final Set<String> registeredEmails = ConcurrentHashMap.newKeySet();
+
+    @BeforeEach
+    void setUpRepositories() {
+        registeredEmails.clear();
+        when(transactionManager.getTransaction(any(TransactionDefinition.class)))
+                .thenAnswer(invocation -> new SimpleTransactionStatus());
+        doAnswer(invocation -> {
+            String email = invocation.getArgument(1);
+            if (!registeredEmails.add(email)) {
+                throw new DuplicateKeyException(
+                        "duplicate key",
+                        new PSQLException(
+                                "ERROR: duplicate key value violates unique constraint \"uq_users_email_lower\"",
+                                PSQLState.UNIQUE_VIOLATION));
+            }
+            return null;
+        }).when(userRepository).insert(
+                any(UUID.class),
+                anyString(),
+                anyString(),
+                anyString(),
+                any(OffsetDateTime.class));
+    }
 
     @Test
     void registersCustomerWithNormalizedEmailAndSafeResponseFieldsOnly() {
