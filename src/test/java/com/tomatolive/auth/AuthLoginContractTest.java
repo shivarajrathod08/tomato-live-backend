@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -46,7 +47,9 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.SimpleTransactionStatus;
@@ -95,6 +98,9 @@ class AuthLoginContractTest {
 
     @MockitoBean
     private PlatformTransactionManager transactionManager;
+
+    @MockitoSpyBean
+    private PasswordEncoder passwordEncoder;
 
     private final Map<String, StoredUser> registeredUsers = new ConcurrentHashMap<>();
 
@@ -314,6 +320,39 @@ class AuthLoginContractTest {
                 token, "different-secret-value-at-least-32-bytes-long", FIXED_INSTANT))
                 .isInstanceOf(SecurityException.class)
                 .hasMessageContaining("signature");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ééééééééééééééééééééééééééééééééééééé",
+            "🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑"
+    })
+    void rejectsOversizedPasswordsWithUnauthorizedWithoutInvokingPasswordEncoder(String oversizedPassword)
+            throws Exception {
+        assertThat(oversizedPassword.getBytes(StandardCharsets.UTF_8).length).isGreaterThan(72);
+        String validPassword = "strong-password-123";
+        registerCustomer("Oversized User", "oversized@example.com", validPassword);
+        clearInvocations(passwordEncoder);
+
+        ResponseEntity<String> response = postLogin(loginPayload("oversized@example.com", oversizedPassword));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        JsonNode json = objectMapper.readTree(response.getBody());
+        assertThat(json.get("status").asInt()).isEqualTo(401);
+        assertThat(json.get("error").asText()).isEqualTo("UNAUTHORIZED");
+        assertThat(json.get("code").asText()).isEqualTo("INVALID_CREDENTIALS");
+        assertThat(json.get("message").asText()).isEqualTo("Invalid email or password.");
+        assertThat(json.get("path").asText()).isEqualTo("/api/auth/login");
+        assertThat(json.get("details").isEmpty()).isTrue();
+        assertThat(response.getBody())
+                .doesNotContain(oversizedPassword)
+                .doesNotContain(validPassword)
+                .doesNotContain("passwordHash")
+                .doesNotContain("password_hash")
+                .doesNotContain(TEST_JWT_SECRET);
+
+        verify(passwordEncoder, never()).matches(anyString(), anyString());
     }
 
     @ParameterizedTest
