@@ -1,6 +1,10 @@
 package com.tomatolive.order;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -10,13 +14,25 @@ import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.tomatolive.customer.repository.CustomerRepository;
+import com.tomatolive.order.repository.ExistingOrderSnapshot;
+import com.tomatolive.order.repository.MenuItem;
+import com.tomatolive.order.repository.MenuItemRepository;
+import com.tomatolive.order.repository.OrderRecord;
+import com.tomatolive.order.repository.OrderRepository;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Date;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -34,6 +50,10 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -77,6 +97,51 @@ class OrderCreationContractTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @MockitoBean
+    private CustomerRepository customerRepository;
+
+    @MockitoBean
+    private MenuItemRepository menuItemRepository;
+
+    @MockitoBean
+    private OrderRepository orderRepository;
+
+    @MockitoBean
+    private PlatformTransactionManager transactionManager;
+
+    private final Map<String, ExistingOrderSnapshot> storedOrders = new ConcurrentHashMap<>();
+    private final Map<UUID, MenuItem> catalogItems = Map.of(
+            PIZZA_ITEM_ID, new MenuItem(PIZZA_ITEM_ID, RESTAURANT_ID, "Margherita Pizza", new BigDecimal("199.50"), true),
+            DRINK_ITEM_ID, new MenuItem(DRINK_ITEM_ID, RESTAURANT_ID, "Masala Lemonade", new BigDecimal("49.25"), true),
+            UNAVAILABLE_ITEM_ID, new MenuItem(UNAVAILABLE_ITEM_ID, RESTAURANT_ID, "Seasonal Soup", new BigDecimal("99.00"), false));
+
+    @BeforeEach
+    void setUpRepositories() {
+        storedOrders.clear();
+        when(transactionManager.getTransaction(any(TransactionDefinition.class)))
+                .thenAnswer(invocation -> new SimpleTransactionStatus());
+        when(customerRepository.findIdByUserId(any(UUID.class))).thenAnswer(invocation -> {
+            UUID userId = invocation.getArgument(0);
+            return Optional.of(UUID.nameUUIDFromBytes(userId.toString().getBytes(StandardCharsets.UTF_8)));
+        });
+        when(menuItemRepository.findByIds(anyList())).thenAnswer(invocation -> {
+            List<UUID> ids = invocation.getArgument(0);
+            return ids.stream().map(catalogItems::get).filter(Objects::nonNull).toList();
+        });
+        when(orderRepository.findByCustomerAndIdempotencyKey(any(UUID.class), anyString()))
+                .thenAnswer(invocation -> {
+                    UUID customerId = invocation.getArgument(0);
+                    String key = invocation.getArgument(1);
+                    return Optional.ofNullable(storedOrders.get(customerId + ":" + key));
+                });
+        when(orderRepository.insertIfAbsent(any(OrderRecord.class))).thenAnswer(invocation -> {
+            OrderRecord record = invocation.getArgument(0);
+            ExistingOrderSnapshot snapshot = new ExistingOrderSnapshot(
+                    record.id(), record.requestFingerprint(), record.responseSnapshot());
+            return storedOrders.putIfAbsent(record.customerId() + ":" + record.idempotencyKey(), snapshot) == null;
+        });
+    }
 
     @Test
     void createsOrderForAuthenticatedCustomerWithServerSidePricingAndSnapshots() throws Exception {

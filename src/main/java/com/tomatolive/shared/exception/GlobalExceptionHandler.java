@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Objects;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -48,6 +49,17 @@ public class GlobalExceptionHandler {
                 "Request validation failed.",
                 request,
                 details);
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiError> handleUnreadableMessageException(
+            HttpMessageNotReadableException exception, HttpServletRequest request) {
+        return buildError(
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "Request validation failed.",
+                request,
+                List.of());
     }
 
     @ExceptionHandler(AccessDeniedException.class)
