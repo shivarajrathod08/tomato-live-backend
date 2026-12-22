@@ -2,6 +2,8 @@ package com.tomatolive.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -36,13 +38,7 @@ class AuthRegistrationContractTest {
     @Test
     void registersCustomerWithNormalizedEmailAndSafeResponseFieldsOnly() {
         String rawPassword = "strong-password-123";
-        String body = """
-                {
-                  "name": "  Alice  ",
-                  "email": "  Alice@Example.COM  ",
-                  "password": "%s"
-                }
-                """.formatted(rawPassword);
+        String body = registerPayload("  Alice  ", "  Alice@Example.COM  ", rawPassword);
 
         ResponseEntity<String> response = postRegister(body);
 
@@ -60,6 +56,39 @@ class AuthRegistrationContractTest {
                 .doesNotContain("jwt");
         assertThat(extractUuid(response.getBody(), "userId")).isNotNull();
         assertThat(extractUuid(response.getBody(), "customerId")).isNotNull();
+    }
+
+    @Test
+    void normalizesEmailUsingLocaleRootRegardlessOfDefaultLocale() {
+        Locale originalLocale = Locale.getDefault();
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        try {
+            ResponseEntity<String> response = postRegister(
+                    registerPayload("Ipek", "  ALICE.INFO@EXAMPLE.COM  ", "strong-password-123"));
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            assertThat(response.getBody()).contains("\"email\":\"alice.info@example.com\"");
+        } finally {
+            Locale.setDefault(originalLocale);
+        }
+    }
+
+    @Test
+    void rejectsDuplicateNormalizedEmailWithStandardizedConflictError() {
+        String rawPassword = "strong-password-123";
+        ResponseEntity<String> first = postRegister(
+                registerPayload("Alice Dup", "alice.dup@example.com", rawPassword));
+        ResponseEntity<String> duplicate = postRegister(
+                registerPayload("Alice Dup", "  ALICE.DUP@EXAMPLE.COM  ", rawPassword));
+
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(duplicate.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(duplicate.getBody())
+                .contains("\"status\":409")
+                .contains("\"error\":\"CONFLICT\"")
+                .contains("\"code\":\"EMAIL_ALREADY_EXISTS\"")
+                .contains("\"path\":\"/api/auth/register\"")
+                .doesNotContain(rawPassword);
     }
 
     @Test
@@ -83,19 +112,59 @@ class AuthRegistrationContractTest {
                 .doesNotContain(rawPassword);
     }
 
+    @Test
+    void acceptsPasswordAtExactMinimum8Characters() {
+        String password = "12345678";
+        ResponseEntity<String> response = postRegister(
+                registerPayload("Min Pass", "minpass@example.com", password));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(response.getBody()).doesNotContain(password);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "éééééééééééééééééééééééééééééééééééé",
+            "🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑"
+    })
+    void acceptsPasswordsAtExact72Utf8ByteBoundary(String password) {
+        assertThat(password.getBytes(StandardCharsets.UTF_8)).hasSize(72);
+        String email = "boundary-" + UUID.randomUUID() + "@example.com";
+
+        ResponseEntity<String> response = postRegister(registerPayload("Boundary", email, password));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(response.getBody()).doesNotContain(password);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ééééééééééééééééééééééééééééééééééééé",
+            "🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑"
+    })
+    void rejectsPasswordsExceeding72Utf8BytesWithoutExposingPassword(String password) {
+        assertThat(password.getBytes(StandardCharsets.UTF_8).length).isGreaterThan(72);
+
+        ResponseEntity<String> response = postRegister(
+                registerPayload("Too Long", "toolong@example.com", password));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody())
+                .contains("\"status\":400")
+                .contains("\"code\":\"VALIDATION_ERROR\"")
+                .contains("\"path\":\"/api/auth/register\"")
+                .contains("password:")
+                .doesNotContain(password);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"", "   ", "not-an-email", "alice@"})
     void rejectsBlankAndInvalidEmailsWithStandardizedValidationError(String email) {
         String rawPassword = "strong-password-123";
-        String body = """
-                {
-                  "name": "Alice",
-                  "email": "%s",
-                  "password": "%s"
-                }
-                """.formatted(email, rawPassword);
 
-        ResponseEntity<String> response = postRegister(body);
+        ResponseEntity<String> response = postRegister(registerPayload("Alice", email, rawPassword));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody())
@@ -110,15 +179,8 @@ class AuthRegistrationContractTest {
     @ParameterizedTest
     @ValueSource(strings = {"", "       ", "1234567"})
     void rejectsBlankAndShortPasswordsWithoutExposingPassword(String password) {
-        String body = """
-                {
-                  "name": "Alice",
-                  "email": "alice@example.com",
-                  "password": "%s"
-                }
-                """.formatted(password);
-
-        ResponseEntity<String> response = postRegister(body);
+        ResponseEntity<String> response = postRegister(
+                registerPayload("Alice", "shortpass@example.com", password));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody())
@@ -134,15 +196,9 @@ class AuthRegistrationContractTest {
     @Test
     void rejectsBlankNameWithStandardizedValidationError() {
         String rawPassword = "strong-password-123";
-        String body = """
-                {
-                  "name": "   ",
-                  "email": "alice@example.com",
-                  "password": "%s"
-                }
-                """.formatted(rawPassword);
 
-        ResponseEntity<String> response = postRegister(body);
+        ResponseEntity<String> response = postRegister(
+                registerPayload("   ", "blankname@example.com", rawPassword));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody())
@@ -151,6 +207,16 @@ class AuthRegistrationContractTest {
                 .contains("\"path\":\"/api/auth/register\"")
                 .contains("name:")
                 .doesNotContain(rawPassword);
+    }
+
+    private String registerPayload(String name, String email, String password) {
+        return """
+                {
+                  "name": "%s",
+                  "email": "%s",
+                  "password": "%s"
+                }
+                """.formatted(name, email, password);
     }
 
     private ResponseEntity<String> postRegister(String jsonBody) {
