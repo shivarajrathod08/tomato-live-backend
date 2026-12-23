@@ -16,6 +16,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
+import java.util.Locale;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
@@ -179,6 +180,99 @@ class PaymentWebhookSignatureVerifierTest {
                 .doesNotContain("equalsIgnoreCase(");
     }
 
+    @Test
+    void rejectsUnknownHeaderComponentsEvenWithValidSignature() {
+        long timestamp = FIXED_NOW.getEpochSecond();
+        String validSignature = computeHmacSha256Hex(TEST_WEBHOOK_SECRET, timestamp, SAMPLE_BODY);
+
+        assertRejectedSafely(SAMPLE_BODY, "t=" + timestamp + ",v1=" + validSignature + ",extra=value", validSignature);
+        assertRejectedSafely(
+                SAMPLE_BODY,
+                "t=" + timestamp + ",v0=" + "a".repeat(64) + ",v1=" + validSignature,
+                validSignature);
+    }
+
+    @Test
+    void rejectsIdenticalDuplicateV1Signatures() {
+        long timestamp = FIXED_NOW.getEpochSecond();
+        String validSignature = computeHmacSha256Hex(TEST_WEBHOOK_SECRET, timestamp, SAMPLE_BODY);
+
+        assertRejectedSafely(
+                SAMPLE_BODY,
+                "t=" + timestamp + ",v1=" + validSignature + ",v1=" + validSignature,
+                validSignature);
+    }
+
+    @Test
+    void rejectsEmptyCommaSeparatedComponentsAndWhitespace() {
+        long timestamp = FIXED_NOW.getEpochSecond();
+        String validSignature = computeHmacSha256Hex(TEST_WEBHOOK_SECRET, timestamp, SAMPLE_BODY);
+
+        assertRejectedSafely(SAMPLE_BODY, "t=" + timestamp + ",,v1=" + validSignature, validSignature);
+        assertRejectedSafely(SAMPLE_BODY, ",t=" + timestamp + ",v1=" + validSignature, validSignature);
+        assertRejectedSafely(SAMPLE_BODY, "t=" + timestamp + ",v1=" + validSignature + ",", validSignature);
+        assertRejectedSafely(SAMPLE_BODY, " t=" + timestamp + ",v1=" + validSignature, validSignature);
+        assertRejectedSafely(SAMPLE_BODY, "t=" + timestamp + ",v1=" + validSignature + " ", validSignature);
+        assertRejectedSafely(SAMPLE_BODY, "t=" + timestamp + ", v1=" + validSignature, validSignature);
+        assertRejectedSafely(SAMPLE_BODY, "t = " + timestamp + ",v1=" + validSignature, validSignature);
+    }
+
+    @Test
+    void rejectsMissingEqualsMultipleEqualsAndEmptyComponentNamesOrValues() {
+        long timestamp = FIXED_NOW.getEpochSecond();
+        String validSignature = computeHmacSha256Hex(TEST_WEBHOOK_SECRET, timestamp, SAMPLE_BODY);
+
+        assertRejectedSafely(SAMPLE_BODY, "t" + timestamp + ",v1=" + validSignature, validSignature);
+        assertRejectedSafely(SAMPLE_BODY, "t=" + timestamp + "=1,v1=" + validSignature, validSignature);
+        assertRejectedSafely(SAMPLE_BODY, "t=" + timestamp + ",v1==" + validSignature, validSignature);
+        assertRejectedSafely(SAMPLE_BODY, "=" + timestamp + ",t=" + timestamp + ",v1=" + validSignature, validSignature);
+        assertRejectedSafely(SAMPLE_BODY, "t=,v1=" + validSignature, validSignature);
+    }
+
+    @Test
+    void rejectsUppercaseNonHexAndWrongLengthSignatures() {
+        long timestamp = FIXED_NOW.getEpochSecond();
+        String validSignature = computeHmacSha256Hex(TEST_WEBHOOK_SECRET, timestamp, SAMPLE_BODY);
+        String upperSignature = validSignature.toUpperCase(Locale.ROOT);
+        String nonHexSignature = "g".repeat(64);
+        String shortSignature = validSignature.substring(0, 63);
+        String longSignature = validSignature + "0";
+
+        assertRejectedSafely(SAMPLE_BODY, "t=" + timestamp + ",v1=" + upperSignature, upperSignature);
+        assertRejectedSafely(SAMPLE_BODY, "t=" + timestamp + ",v1=" + nonHexSignature, nonHexSignature);
+        assertRejectedSafely(SAMPLE_BODY, "t=" + timestamp + ",v1=" + shortSignature, shortSignature);
+        assertRejectedSafely(SAMPLE_BODY, "t=" + timestamp + ",v1=" + longSignature, longSignature);
+    }
+
+    @Test
+    void rejectsJsonWhitespaceModificationAndVerifiesUtf8MultibytePayloads() {
+        long timestamp = FIXED_NOW.getEpochSecond();
+        byte[] compactJson = "{\"a\":1}".getBytes(StandardCharsets.UTF_8);
+        byte[] spacedJson = "{\"a\": 1}".getBytes(StandardCharsets.UTF_8);
+        String compactSignature = computeHmacSha256Hex(TEST_WEBHOOK_SECRET, timestamp, compactJson);
+        assertRejectedSafely(spacedJson, "t=" + timestamp + ",v1=" + compactSignature, compactSignature);
+
+        byte[] utf8Body = "{\"item\":\"Crème Brûlée 🍕\"}".getBytes(StandardCharsets.UTF_8);
+        byte[] mutatedUtf8Body = "{\"item\":\"Crème Brûlée 🍔\"}".getBytes(StandardCharsets.UTF_8);
+        String utf8Signature = computeHmacSha256Hex(TEST_WEBHOOK_SECRET, timestamp, utf8Body);
+        assertThatCode(() -> invokeVerify(utf8Body, "t=" + timestamp + ",v1=" + utf8Signature))
+                .doesNotThrowAnyException();
+        assertRejectedSafely(mutatedUtf8Body, "t=" + timestamp + ",v1=" + utf8Signature, utf8Signature);
+    }
+
+    @Test
+    void rejectsExtremeTimestampsWithoutOverflowOrBypass() {
+        String validNowSig = computeHmacSha256Hex(TEST_WEBHOOK_SECRET, FIXED_NOW.getEpochSecond(), SAMPLE_BODY);
+        String maxLongSig = computeHmacSha256Hex(TEST_WEBHOOK_SECRET, Long.MAX_VALUE, SAMPLE_BODY);
+        String minLongSig = computeHmacSha256Hex(TEST_WEBHOOK_SECRET, Long.MIN_VALUE, SAMPLE_BODY);
+        String zeroSig = computeHmacSha256Hex(TEST_WEBHOOK_SECRET, 0L, SAMPLE_BODY);
+
+        assertRejectedSafely(SAMPLE_BODY, "t=" + Long.MAX_VALUE + ",v1=" + maxLongSig, maxLongSig);
+        assertRejectedSafely(SAMPLE_BODY, "t=" + Long.MIN_VALUE + ",v1=" + minLongSig, minLongSig);
+        assertRejectedSafely(SAMPLE_BODY, "t=0,v1=" + zeroSig, zeroSig);
+        assertRejectedSafely(SAMPLE_BODY, "t=" + Long.MAX_VALUE + ",v1=" + validNowSig, validNowSig);
+    }
+
     private void assertRejectedSafely(byte[] rawBody, String header, String sensitiveSignature) {
         assertThatThrownBy(() -> invokeVerify(rawBody, header))
                 .isInstanceOf(ApiException.class)
@@ -188,7 +282,7 @@ class PaymentWebhookSignatureVerifierTest {
                     assertThat(apiException.getCode()).isEqualTo("INVALID_WEBHOOK_SIGNATURE");
                     String message = apiException.getMessage();
                     assertThat(message)
-                            .isNotBlank()
+                            .isEqualTo("Invalid webhook signature.")
                             .doesNotContain(TEST_WEBHOOK_SECRET);
                     if (sensitiveSignature != null && !sensitiveSignature.isBlank()) {
                         assertThat(message).doesNotContain(sensitiveSignature);

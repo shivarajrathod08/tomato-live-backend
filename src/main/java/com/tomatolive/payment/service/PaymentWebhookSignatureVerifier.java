@@ -8,8 +8,10 @@ import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.http.HttpStatus;
@@ -63,15 +65,20 @@ public class PaymentWebhookSignatureVerifier {
     private ParsedSignatureHeader parseHeader(String signatureHeader) {
         Long timestamp = null;
         List<byte[]> signatures = new ArrayList<>();
+        Set<String> seenSignatures = new HashSet<>();
 
         for (String part : signatureHeader.split(",", -1)) {
-            String trimmed = part.trim();
-            int separatorIndex = trimmed.indexOf('=');
-            if (separatorIndex <= 0) {
+            if (part.isEmpty() || hasWhitespace(part)) {
                 throw invalidSignature();
             }
-            String key = trimmed.substring(0, separatorIndex).trim();
-            String value = trimmed.substring(separatorIndex + 1).trim();
+            int separatorIndex = part.indexOf('=');
+            if (separatorIndex <= 0
+                    || separatorIndex == part.length() - 1
+                    || separatorIndex != part.lastIndexOf('=')) {
+                throw invalidSignature();
+            }
+            String key = part.substring(0, separatorIndex);
+            String value = part.substring(separatorIndex + 1);
 
             if (TIMESTAMP_PREFIX.equals(key)) {
                 if (timestamp != null) {
@@ -79,7 +86,13 @@ public class PaymentWebhookSignatureVerifier {
                 }
                 timestamp = parseTimestamp(value);
             } else if (SIGNATURE_V1_PREFIX.equals(key)) {
-                signatures.add(parseHexSignature(value));
+                byte[] decoded = parseHexSignature(value);
+                if (!seenSignatures.add(value)) {
+                    throw invalidSignature();
+                }
+                signatures.add(decoded);
+            } else {
+                throw invalidSignature();
             }
         }
 
@@ -87,6 +100,15 @@ public class PaymentWebhookSignatureVerifier {
             throw invalidSignature();
         }
         return new ParsedSignatureHeader(timestamp, signatures);
+    }
+
+    private boolean hasWhitespace(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            if (Character.isWhitespace(value.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private long parseTimestamp(String value) {
