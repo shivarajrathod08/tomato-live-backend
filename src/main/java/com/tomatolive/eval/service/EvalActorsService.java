@@ -6,8 +6,10 @@ import com.tomatolive.customer.repository.CustomerRepository;
 import com.tomatolive.eval.dto.EvalActorsRequest;
 import com.tomatolive.eval.dto.EvalActorsResponse;
 import com.tomatolive.eval.dto.EvalActorsResponse.EvalActor;
+import com.tomatolive.order.repository.MenuItemRepository;
 import com.tomatolive.restaurant.repository.RestaurantRepository;
 import com.tomatolive.rider.repository.RiderRepository;
+import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.OffsetDateTime;
@@ -30,10 +32,13 @@ public class EvalActorsService {
     private static final String ROLE_RESTAURANT = "RESTAURANT";
     private static final String ROLE_CUSTOMER = "CUSTOMER";
     private static final int EPHEMERAL_PASSWORD_BYTES = 32;
+    private static final BigDecimal DEFAULT_PRIMARY_ITEM_PRICE = new BigDecimal("150.00");
+    private static final BigDecimal DEFAULT_BEVERAGE_PRICE = new BigDecimal("60.00");
 
     private final UserRepository userRepository;
     private final CustomerRepository customerRepository;
     private final RestaurantRepository restaurantRepository;
+    private final MenuItemRepository menuItemRepository;
     private final RiderRepository riderRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenService jwtTokenService;
@@ -44,6 +49,7 @@ public class EvalActorsService {
             UserRepository userRepository,
             CustomerRepository customerRepository,
             RestaurantRepository restaurantRepository,
+            MenuItemRepository menuItemRepository,
             RiderRepository riderRepository,
             PasswordEncoder passwordEncoder,
             JwtTokenService jwtTokenService,
@@ -51,6 +57,7 @@ public class EvalActorsService {
         this.userRepository = userRepository;
         this.customerRepository = customerRepository;
         this.restaurantRepository = restaurantRepository;
+        this.menuItemRepository = menuItemRepository;
         this.riderRepository = riderRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtTokenService = jwtTokenService;
@@ -84,6 +91,10 @@ public class EvalActorsService {
             String email = "eval-restaurant-" + batchTag + "-" + i + "@eval.local";
             userRepository.insert(userId, email, passwordHash, ROLE_RESTAURANT, now);
             restaurantRepository.insert(restaurantId, userId, "Eval Restaurant " + i, lat, lng, now);
+            menuItemRepository.insert(
+                    UUID.randomUUID(), restaurantId, "Classic Dosa", DEFAULT_PRIMARY_ITEM_PRICE, true, now);
+            menuItemRepository.insert(
+                    UUID.randomUUID(), restaurantId, "Filter Coffee", DEFAULT_BEVERAGE_PRICE, true, now);
             restaurants.add(new EvalActor(
                     restaurantId, userId, jwtTokenService.issueAccessToken(userId, ROLE_RESTAURANT)));
         }
