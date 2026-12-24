@@ -62,7 +62,7 @@ class PaymentOutboxPostgresIT {
     private static final String WEBHOOK_PATH = "/api/payments/webhook";
     private static final String STRIPE_SIGNATURE_HEADER = "Stripe-Signature";
     private static final String OUTBOX_AGGREGATE_TYPE = "ORDER";
-    private static final String OUTBOX_EVENT_TYPE = "ORDER_READY_FOR_DISPATCH";
+    private static final String OUTBOX_EVENT_TYPE = "ORDER_PAYMENT_SUCCEEDED";
     private static final Instant FIXED_INSTANT = Instant.parse("2026-12-24T07:00:00Z");
     private static final BigDecimal ORDER_TOTAL = new BigDecimal("448.25");
 
@@ -169,6 +169,13 @@ class PaymentOutboxPostgresIT {
         assertThat(row.get("aggregate_type")).isEqualTo(OUTBOX_AGGREGATE_TYPE);
         assertThat(row.get("aggregate_id")).isEqualTo(orderId);
         assertThat(row.get("event_type")).isEqualTo(OUTBOX_EVENT_TYPE);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM orders WHERE id = ?",
+                String.class,
+                orderId)).isEqualTo("PLACED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM outbox_events WHERE event_type = 'ORDER_READY_FOR_DISPATCH'",
+                Integer.class)).isZero();
         assertThat(row.get("status")).isEqualTo("PENDING");
         assertThat(row.get("attempts")).isEqualTo(0);
         assertThat(row.get("next_attempt_at")).isNotNull();
