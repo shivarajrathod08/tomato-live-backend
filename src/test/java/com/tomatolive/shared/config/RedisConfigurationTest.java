@@ -9,6 +9,9 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.actuate.autoconfigure.data.redis.RedisHealthContributorAutoConfiguration;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.context.properties.bind.validation.BindValidationException;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -18,6 +21,7 @@ import org.springframework.data.redis.connection.RedisPassword;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.RedisKeyValueAdapter;
 
 class RedisConfigurationTest {
 
@@ -68,6 +72,27 @@ class RedisConfigurationTest {
                     assertThat(context.getBean(RedisProperties.class).toString())
                             .contains("password=[REDACTED]")
                             .doesNotContain(TEST_PASSWORD);
+                    assertThat(redisPassword.toString()).doesNotContain(TEST_PASSWORD);
+                });
+    }
+
+    @Test
+    void keepsConnectionFactoryAndHealthContributorWhenRedisRepositoriesAreDisabled() {
+        contextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                        RedisRepositoriesAutoConfiguration.class,
+                        RedisHealthContributorAutoConfiguration.class))
+                .withPropertyValues(
+                        "spring.data.redis.repositories.enabled=false",
+                        "tomato.redis.host=198.51.100.10",
+                        "tomato.redis.port=6380",
+                        "tomato.redis.database=0",
+                        "tomato.redis.timeout-seconds=5")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(RedisConnectionFactory.class);
+                    assertThat(context).hasBean("redisHealthContributor");
+                    assertThat(context).doesNotHaveBean(RedisKeyValueAdapter.class);
                 });
     }
 
