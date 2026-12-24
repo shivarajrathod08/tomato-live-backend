@@ -459,6 +459,7 @@ class DispatchOfferPostgresIT {
 
     @Test
     void preventsDoubleAssignmentUnderConcurrentDispatchAndExpiryRace() throws Exception {
+        Object dispatchService = requireDispatchService();
         UUID orderId = insertOrder("READY", "SUCCEEDED");
         RiderFixture riderA = seedRiderFixture("race-a@example.com", 2, 17.402, 78.500, BASE_INSTANT);
         seedRiderFixture("race-b@example.com", 2, 17.405, 78.500, BASE_INSTANT);
@@ -469,12 +470,12 @@ class DispatchOfferPostgresIT {
             Future<Boolean> first = executor.submit(() -> {
                 dispatchReady.countDown();
                 dispatchStart.await(10, TimeUnit.SECONDS);
-                return invokeDispatchOrder(orderId);
+                return invokeDispatchOrder(dispatchService, orderId);
             });
             Future<Boolean> second = executor.submit(() -> {
                 dispatchReady.countDown();
                 dispatchStart.await(10, TimeUnit.SECONDS);
-                return invokeDispatchOrder(orderId);
+                return invokeDispatchOrder(dispatchService, orderId);
             });
             assertThat(dispatchReady.await(10, TimeUnit.SECONDS)).isTrue();
             dispatchStart.countDown();
@@ -507,7 +508,7 @@ class DispatchOfferPostgresIT {
             Future<Integer> expireCall = executor.submit(() -> {
                 acceptReady.countDown();
                 acceptStart.await(10, TimeUnit.SECONDS);
-                return invokeExpirePendingOffers();
+                return invokeExpirePendingOffers(dispatchService);
             });
             assertThat(acceptReady.await(10, TimeUnit.SECONDS)).isTrue();
             acceptStart.countDown();
@@ -522,6 +523,7 @@ class DispatchOfferPostgresIT {
 
     @Test
     void preventsCapacityOverflowUnderConcurrentDispatchAndAcceptance() throws Exception {
+        Object dispatchService = requireDispatchService();
         RiderFixture rider = seedRiderFixture("cap@example.com", 2, 17.402, 78.500, BASE_INSTANT);
         List<UUID> orderIds = List.of(
                 insertOrder("READY", "SUCCEEDED"),
@@ -536,7 +538,7 @@ class DispatchOfferPostgresIT {
                     .map(orderId -> executor.submit(() -> {
                         ready.countDown();
                         start.await(10, TimeUnit.SECONDS);
-                        return invokeDispatchOrder(orderId);
+                        return invokeDispatchOrder(dispatchService, orderId);
                     }))
                     .toList();
             assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
@@ -594,7 +596,10 @@ class DispatchOfferPostgresIT {
     }
 
     private boolean invokeDispatchOrder(UUID orderId) {
-        Object service = requireDispatchService();
+        return invokeDispatchOrder(requireDispatchService(), orderId);
+    }
+
+    private boolean invokeDispatchOrder(Object service, UUID orderId) {
         return (boolean) invokeMethod(service, "dispatchOrder", new Class<?>[]{UUID.class}, orderId);
     }
 
@@ -604,7 +609,10 @@ class DispatchOfferPostgresIT {
     }
 
     private int invokeExpirePendingOffers() {
-        Object service = requireDispatchService();
+        return invokeExpirePendingOffers(requireDispatchService());
+    }
+
+    private int invokeExpirePendingOffers(Object service) {
         return (int) invokeMethod(service, "expirePendingOffers", new Class<?>[]{});
     }
 
