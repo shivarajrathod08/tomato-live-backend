@@ -1,6 +1,7 @@
 package com.tomatolive.rider.service;
 
 import com.tomatolive.auth.security.AuthenticatedPrincipal;
+import com.tomatolive.rider.dto.RiderLocationRequest;
 import com.tomatolive.rider.dto.RiderStatusResponse;
 import com.tomatolive.rider.dto.UpdateRiderAvailabilityRequest;
 import com.tomatolive.rider.dto.UpdateRiderLocationRequest;
@@ -12,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -44,6 +46,26 @@ public class RiderStateService {
         OffsetDateTime timestamp = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
         RiderStateSnapshot snapshot = riderRepository.updateLocationByUserId(
                         principal.userId(), request.latitude(), request.longitude(), timestamp)
+                .orElseThrow(this::riderNotFound);
+        return toResponse(snapshot, now);
+    }
+
+    public RiderStatusResponse updateLocationById(
+            AuthenticatedPrincipal principal,
+            UUID riderId,
+            RiderLocationRequest request) {
+        UUID ownRiderId = riderRepository.findIdByUserId(principal.userId())
+                .orElseThrow(this::riderNotFound);
+        if (!ownRiderId.equals(riderId)) {
+            if (riderRepository.existsById(riderId)) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Access denied.");
+            }
+            throw riderNotFound();
+        }
+        Instant now = clock.instant();
+        OffsetDateTime timestamp = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
+        RiderStateSnapshot snapshot = riderRepository.updateLocationByIdAndUserId(
+                        riderId, principal.userId(), request.lat(), request.lng(), timestamp)
                 .orElseThrow(this::riderNotFound);
         return toResponse(snapshot, now);
     }

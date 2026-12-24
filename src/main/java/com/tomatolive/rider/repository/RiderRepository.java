@@ -30,6 +30,22 @@ public class RiderRepository {
         return updated.stream().findFirst();
     }
 
+    public Optional<UUID> findIdByUserId(UUID userId) {
+        List<UUID> ids = jdbcTemplate.query(
+                "SELECT id FROM riders WHERE user_id = ?",
+                (resultSet, rowNum) -> resultSet.getObject("id", UUID.class),
+                userId);
+        return ids.stream().findFirst();
+    }
+
+    public boolean existsById(UUID riderId) {
+        List<Integer> matches = jdbcTemplate.query(
+                "SELECT 1 FROM riders WHERE id = ?",
+                (resultSet, rowNum) -> resultSet.getInt(1),
+                riderId);
+        return !matches.isEmpty();
+    }
+
     public Optional<RiderStateSnapshot> updateLocationByUserId(
             UUID userId,
             double latitude,
@@ -44,6 +60,26 @@ public class RiderRepository {
                 latitude,
                 longitude,
                 locationUpdatedAt,
+                userId);
+        return updated.stream().findFirst();
+    }
+
+    public Optional<RiderStateSnapshot> updateLocationByIdAndUserId(
+            UUID riderId,
+            UUID userId,
+            double latitude,
+            double longitude,
+            OffsetDateTime locationUpdatedAt) {
+        List<RiderStateSnapshot> updated = jdbcTemplate.query(
+                "UPDATE riders "
+                        + "SET last_latitude = ?, last_longitude = ?, location_updated_at = ? "
+                        + "WHERE id = ? AND user_id = ? "
+                        + "RETURNING id, available, last_latitude, last_longitude, location_updated_at",
+                this::mapSnapshot,
+                latitude,
+                longitude,
+                locationUpdatedAt,
+                riderId,
                 userId);
         return updated.stream().findFirst();
     }
