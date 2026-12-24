@@ -4,9 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.tomatolive.shared.config.RedisConnectivityIT;
 import com.tomatolive.shared.persistence.IdentitySchemaPostgresIT;
+import com.tomatolive.shared.persistence.OutboxEventRecord;
 import com.tomatolive.shared.persistence.OutboxEventRepository;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -27,7 +26,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.ApplicationContext;
 import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -39,7 +37,7 @@ import org.springframework.test.context.DynamicPropertySource;
 @EnabledIfEnvironmentVariable(named = "TEST_DB_URL", matches = "jdbc:postgresql://.+")
 @EnabledIfEnvironmentVariable(named = "TEST_REDIS_HOST", matches = ".+")
 @SpringBootTest(
-        webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
                 "tomato.security.jwt-secret=test-only-jwt-secret-value-at-least-32-bytes",
                 "tomato.security.jwt-expiration-seconds=3600",
@@ -49,7 +47,6 @@ import org.springframework.test.context.DynamicPropertySource;
         })
 class OutboxDispatchPublisherIT {
 
-    private static final String PUBLISHER_CLASS = "com.tomatolive.shared.messaging.OutboxDispatchPublisher";
     private static final Duration LEASE_DURATION = Duration.ofMinutes(2);
     private static final Duration RETRY_DELAY = Duration.ofSeconds(30);
 
@@ -77,13 +74,13 @@ class OutboxDispatchPublisherIT {
     }
 
     @Autowired
-    private ApplicationContext applicationContext;
-
-    @Autowired
     private JdbcTemplate jdbcTemplate;
 
     @Autowired
     private OutboxEventRepository outboxEventRepository;
+
+    @Autowired
+    private OutboxDispatchPublisher outboxDispatchPublisher;
 
     @Autowired
     private RedisConnectionFactory redisConnectionFactory;
@@ -102,7 +99,6 @@ class OutboxDispatchPublisherIT {
 
     @Test
     void claimsPublishesAndMarksOutboxEventPublishedWithStreamRecordId() {
-        Object publisher = requirePublisherBean();
         UUID eventId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
         Instant createdAt = Instant.parse("2026-12-24T12:00:00Z");
@@ -115,11 +111,7 @@ class OutboxDispatchPublisherIT {
                 payload,
                 OffsetDateTime.ofInstant(createdAt, ZoneOffset.UTC));
 
-        Object publishedCount = invokeMethod(
-                publisher,
-                "publishNextBatch",
-                new Class<?>[]{String.class, int.class, Duration.class, Duration.class},
-                "it-publisher-1", 10, LEASE_DURATION, RETRY_DELAY);
+        int publishedCount = outboxDispatchPublisher.publishNextBatch("it-publisher-1", 10, LEASE_DURATION, RETRY_DELAY);
         assertThat(publishedCount).isEqualTo(1);
 
         Map<String, Object> row = jdbcTemplate.queryForMap(
@@ -146,17 +138,12 @@ class OutboxDispatchPublisherIT {
         assertThat(records.get(0).message().aggregateId()).isEqualTo(orderId);
         assertThat(records.get(0).message().eventType()).isEqualTo("ORDER_PAYMENT_SUCCEEDED");
 
-        Object secondRunCount = invokeMethod(
-                publisher,
-                "publishNextBatch",
-                new Class<?>[]{String.class, int.class, Duration.class, Duration.class},
-                "it-publisher-1", 10, LEASE_DURATION, RETRY_DELAY);
-        assertThat(secondRunCount).isEqualTo(0);
+        assertThat(outboxDispatchPublisher.publishNextBatch("it-publisher-1", 10, LEASE_DURATION, RETRY_DELAY))
+                .isZero();
     }
 
     @Test
     void concurrentPublishersDoNotClaimSamePendingEvent() throws Exception {
-        requirePublisherBean();
         UUID eventId = UUID.randomUUID();
         Instant now = Instant.now();
         outboxEventRepository.insertIfAbsent(
@@ -170,23 +157,15 @@ class OutboxDispatchPublisherIT {
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
-            Future<List<?>> first = executor.submit(() -> {
+            Future<List<OutboxEventRecord>> first = executor.submit(() -> {
                 ready.countDown();
                 start.await(10, TimeUnit.SECONDS);
-                return (List<?>) invokeMethod(
-                        outboxEventRepository,
-                        "claimPendingBatch",
-                        new Class<?>[]{String.class, int.class, Instant.class, Duration.class},
-                        "worker-a", 10, now, LEASE_DURATION);
+                return outboxEventRepository.claimPendingBatch("worker-a", 10, now, LEASE_DURATION);
             });
-            Future<List<?>> second = executor.submit(() -> {
+            Future<List<OutboxEventRecord>> second = executor.submit(() -> {
                 ready.countDown();
                 start.await(10, TimeUnit.SECONDS);
-                return (List<?>) invokeMethod(
-                        outboxEventRepository,
-                        "claimPendingBatch",
-                        new Class<?>[]{String.class, int.class, Instant.class, Duration.class},
-                        "worker-b", 10, now, LEASE_DURATION);
+                return outboxEventRepository.claimPendingBatch("worker-b", 10, now, LEASE_DURATION);
             });
             assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
             start.countDown();
@@ -198,7 +177,6 @@ class OutboxDispatchPublisherIT {
 
     @Test
     void preventsStaleLockTokenFromOverwritingReclaimedEventEvenForSameWorkerIdentity() {
-        requirePublisherBean();
         UUID eventId = UUID.randomUUID();
         Instant now = Instant.now();
         outboxEventRepository.insertIfAbsent(
@@ -209,40 +187,24 @@ class OutboxDispatchPublisherIT {
                 "{\"fenced\":true}",
                 OffsetDateTime.ofInstant(now.minusSeconds(60), ZoneOffset.UTC));
 
-        List<?> firstClaim = (List<?>) invokeMethod(
-                outboxEventRepository,
-                "claimPendingBatch",
-                new Class<?>[]{String.class, int.class, Instant.class, Duration.class},
+        List<OutboxEventRecord> firstClaim = outboxEventRepository.claimPendingBatch(
                 "worker-same", 10, now, LEASE_DURATION);
         assertThat(firstClaim).hasSize(1);
-        UUID tokenA = (UUID) invokeMethod(firstClaim.get(0), "lockToken");
+        UUID tokenA = firstClaim.get(0).lockToken();
         assertThat(tokenA).isNotNull();
 
         OffsetDateTime staleLockedAt = OffsetDateTime.ofInstant(now.minus(Duration.ofMinutes(10)), ZoneOffset.UTC);
         jdbcTemplate.update("UPDATE outbox_events SET locked_at = ? WHERE id = ?", staleLockedAt, eventId);
 
-        List<?> reclaim = (List<?>) invokeMethod(
-                outboxEventRepository,
-                "claimPendingBatch",
-                new Class<?>[]{String.class, int.class, Instant.class, Duration.class},
+        List<OutboxEventRecord> reclaim = outboxEventRepository.claimPendingBatch(
                 "worker-same", 10, now, LEASE_DURATION);
         assertThat(reclaim).hasSize(1);
-        UUID tokenB = (UUID) invokeMethod(reclaim.get(0), "lockToken");
+        UUID tokenB = reclaim.get(0).lockToken();
         assertThat(tokenB).isNotNull().isNotEqualTo(tokenA);
 
-        Boolean stalePublish = (Boolean) invokeMethod(
-                outboxEventRepository,
-                "markPublished",
-                new Class<?>[]{UUID.class, UUID.class, String.class, Instant.class},
-                eventId, tokenA, "1-0", now);
-        Boolean staleRetry = (Boolean) invokeMethod(
-                outboxEventRepository,
-                "markRetryableFailure",
-                new Class<?>[]{UUID.class, UUID.class, Instant.class, String.class},
-                eventId, tokenA, now.plus(RETRY_DELAY), "stale error");
-
-        assertThat(stalePublish).isFalse();
-        assertThat(staleRetry).isFalse();
+        assertThat(outboxEventRepository.markPublished(eventId, tokenA, "1-0", now)).isFalse();
+        assertThat(outboxEventRepository.markRetryableFailure(eventId, tokenA, now.plus(RETRY_DELAY), "stale error"))
+                .isFalse();
 
         Map<String, Object> midRow = jdbcTemplate.queryForMap(
                 "SELECT status, attempts, lock_token, stream_record_id, last_error FROM outbox_events WHERE id = ?",
@@ -253,12 +215,7 @@ class OutboxDispatchPublisherIT {
         assertThat(midRow.get("stream_record_id")).isNull();
         assertThat(midRow.get("last_error")).isNull();
 
-        Boolean currentPublish = (Boolean) invokeMethod(
-                outboxEventRepository,
-                "markPublished",
-                new Class<?>[]{UUID.class, UUID.class, String.class, Instant.class},
-                eventId, tokenB, "2-0", now);
-        assertThat(currentPublish).isTrue();
+        assertThat(outboxEventRepository.markPublished(eventId, tokenB, "2-0", now)).isTrue();
 
         Map<String, Object> finalRow = jdbcTemplate.queryForMap(
                 "SELECT status, lock_token, locked_by, locked_at, stream_record_id FROM outbox_events WHERE id = ?",
@@ -272,7 +229,6 @@ class OutboxDispatchPublisherIT {
 
     @Test
     void recoversStaleProcessingClaimAndRepublishesWithSameEventId() {
-        Object publisher = requirePublisherBean();
         UUID eventId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
         UUID staleLockToken = UUID.randomUUID();
@@ -284,11 +240,7 @@ class OutboxDispatchPublisherIT {
                         + "VALUES (?, 'ORDER', ?, 'ORDER_READY_FOR_DISPATCH', ?::jsonb, 'PROCESSING', 1, ?, ?, 'crashed-worker', ?, ?)",
                 eventId, orderId, "{\"recovered\":true}", staleLockedAt, staleLockedAt, staleLockToken, staleLockedAt);
 
-        Object count = invokeMethod(
-                publisher,
-                "publishNextBatch",
-                new Class<?>[]{String.class, int.class, Duration.class, Duration.class},
-                "recovery-worker", 10, LEASE_DURATION, RETRY_DELAY);
+        int count = outboxDispatchPublisher.publishNextBatch("recovery-worker", 10, LEASE_DURATION, RETRY_DELAY);
         assertThat(count).isEqualTo(1);
 
         Map<String, Object> row = jdbcTemplate.queryForMap(
@@ -310,7 +262,6 @@ class OutboxDispatchPublisherIT {
 
     @Test
     void respectsBoundedBatchSizeAndRetryScheduling() {
-        requirePublisherBean();
         Instant base = Instant.now().minusSeconds(60);
         UUID firstId = UUID.randomUUID();
         UUID secondId = UUID.randomUUID();
@@ -326,64 +277,23 @@ class OutboxDispatchPublisherIT {
                 OffsetDateTime.ofInstant(base.plusSeconds(2), ZoneOffset.UTC));
 
         Instant claimNow = base.plusSeconds(30);
-        List<?> claimed = (List<?>) invokeMethod(
-                outboxEventRepository,
-                "claimPendingBatch",
-                new Class<?>[]{String.class, int.class, Instant.class, Duration.class},
+        List<OutboxEventRecord> claimed = outboxEventRepository.claimPendingBatch(
                 "batch-worker", 2, claimNow, LEASE_DURATION);
-        assertThat(claimed).hasSize(2);
-        assertThat(invokeMethod(claimed.get(0), "id")).isEqualTo(firstId);
-        assertThat(invokeMethod(claimed.get(1), "id")).isEqualTo(secondId);
-        UUID firstLockToken = (UUID) invokeMethod(claimed.get(0), "lockToken");
+        assertThat(claimed).extracting(OutboxEventRecord::id).containsExactly(firstId, secondId);
+        UUID firstLockToken = claimed.get(0).lockToken();
         assertThat(firstLockToken).isNotNull();
 
         Instant retryAt = claimNow.plus(RETRY_DELAY);
-        Boolean marked = (Boolean) invokeMethod(
-                outboxEventRepository,
-                "markRetryableFailure",
-                new Class<?>[]{UUID.class, UUID.class, Instant.class, String.class},
-                firstId, firstLockToken, retryAt, "temporary redis failure");
-        assertThat(marked).isTrue();
+        assertThat(outboxEventRepository.markRetryableFailure(
+                firstId, firstLockToken, retryAt, "temporary redis failure")).isTrue();
 
-        List<?> beforeRetryDue = (List<?>) invokeMethod(
-                outboxEventRepository,
-                "claimPendingBatch",
-                new Class<?>[]{String.class, int.class, Instant.class, Duration.class},
+        List<OutboxEventRecord> beforeRetryDue = outboxEventRepository.claimPendingBatch(
                 "batch-worker-2", 10, claimNow.plusSeconds(5), LEASE_DURATION);
-        assertThat(beforeRetryDue).hasSize(1);
-        assertThat(invokeMethod(beforeRetryDue.get(0), "id")).isEqualTo(thirdId);
+        assertThat(beforeRetryDue).extracting(OutboxEventRecord::id).containsExactly(thirdId);
 
-        List<?> atRetryDue = (List<?>) invokeMethod(
-                outboxEventRepository,
-                "claimPendingBatch",
-                new Class<?>[]{String.class, int.class, Instant.class, Duration.class},
+        List<OutboxEventRecord> atRetryDue = outboxEventRepository.claimPendingBatch(
                 "batch-worker-3", 10, retryAt, LEASE_DURATION);
-        assertThat(atRetryDue).hasSize(1);
-        assertThat(invokeMethod(atRetryDue.get(0), "id")).isEqualTo(firstId);
-    }
-
-    private Object requirePublisherBean() {
-        try {
-            Class<?> publisherClass = Class.forName(PUBLISHER_CLASS);
-            return applicationContext.getBean(publisherClass);
-        } catch (ClassNotFoundException exception) {
-            throw new AssertionError(PUBLISHER_CLASS + " is not implemented yet.", exception);
-        }
-    }
-
-    private Object invokeMethod(Object target, String name) {
-        return invokeMethod(target, name, new Class<?>[0]);
-    }
-
-    private Object invokeMethod(Object target, String name, Class<?>[] parameterTypes, Object... args) {
-        try {
-            Method method = target.getClass().getMethod(name, parameterTypes);
-            return method.invoke(target, args);
-        } catch (InvocationTargetException exception) {
-            throw new AssertionError("Invocation of " + name + " failed.", exception.getCause());
-        } catch (Exception exception) {
-            throw new AssertionError("Failed invoking " + name + " on " + target.getClass().getName(), exception);
-        }
+        assertThat(atRetryDue).extracting(OutboxEventRecord::id).containsExactly(firstId);
     }
 
     private static String requireEnv(String name) {
