@@ -1,6 +1,7 @@
 package com.tomatolive.rider.service;
 
 import com.tomatolive.auth.security.AuthenticatedPrincipal;
+import com.tomatolive.order.service.OrderTrackingBroadcaster;
 import com.tomatolive.rider.dto.RiderLocationRequest;
 import com.tomatolive.rider.dto.RiderStatusResponse;
 import com.tomatolive.rider.dto.UpdateRiderAvailabilityRequest;
@@ -23,10 +24,15 @@ public class RiderStateService {
     public static final Duration ONLINE_THRESHOLD = Duration.ofSeconds(60);
 
     private final RiderRepository riderRepository;
+    private final OrderTrackingBroadcaster orderTrackingBroadcaster;
     private final Clock clock;
 
-    public RiderStateService(RiderRepository riderRepository, Clock clock) {
+    public RiderStateService(
+            RiderRepository riderRepository,
+            OrderTrackingBroadcaster orderTrackingBroadcaster,
+            Clock clock) {
         this.riderRepository = riderRepository;
+        this.orderTrackingBroadcaster = orderTrackingBroadcaster;
         this.clock = clock;
     }
 
@@ -47,6 +53,7 @@ public class RiderStateService {
         RiderStateSnapshot snapshot = riderRepository.updateLocationByUserId(
                         principal.userId(), request.latitude(), request.longitude(), timestamp)
                 .orElseThrow(this::riderNotFound);
+        orderTrackingBroadcaster.publishRiderLocationAfterCommit(snapshot.riderId());
         return toResponse(snapshot, now);
     }
 
@@ -58,7 +65,10 @@ public class RiderStateService {
         OffsetDateTime timestamp = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
         return riderRepository.updateLocationByIdAndUserId(
                         riderId, principal.userId(), request.lat(), request.lng(), timestamp)
-                .map(snapshot -> toResponse(snapshot, now))
+                .map(snapshot -> {
+                    orderTrackingBroadcaster.publishRiderLocationAfterCommit(snapshot.riderId());
+                    return toResponse(snapshot, now);
+                })
                 .orElseThrow(() -> resolveLocationUpdateError(principal.userId(), riderId));
     }
 

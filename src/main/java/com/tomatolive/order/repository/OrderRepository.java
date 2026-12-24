@@ -1,6 +1,7 @@
 package com.tomatolive.order.repository;
 
 import com.tomatolive.order.dto.OrderItemResponse;
+import com.tomatolive.order.dto.OrderTrackingEvent;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -212,6 +213,37 @@ public class OrderRepository {
         return jdbcTemplate.update(
                 "UPDATE riders SET active_assignments = active_assignments - 1 "
                         + "WHERE id = ? AND active_assignments > 0",
+                riderId);
+    }
+
+    public Optional<OrderTrackingEvent> findTrackingSnapshot(UUID orderId) {
+        List<OrderTrackingEvent> rows = jdbcTemplate.query(
+                "SELECT o.id, o.status, ra.rider_id, r.last_latitude, r.last_longitude, r.location_updated_at "
+                        + "FROM orders o "
+                        + "LEFT JOIN rider_assignments ra "
+                        + "ON ra.order_id = o.id AND ra.status IN ('ACTIVE', 'COMPLETED') "
+                        + "LEFT JOIN riders r ON r.id = ra.rider_id "
+                        + "WHERE o.id = ? "
+                        + "ORDER BY CASE WHEN ra.status = 'ACTIVE' THEN 0 ELSE 1 END, ra.assigned_at DESC "
+                        + "LIMIT 1",
+                (resultSet, rowNum) -> {
+                    OffsetDateTime updatedAt = resultSet.getObject("location_updated_at", OffsetDateTime.class);
+                    return new OrderTrackingEvent(
+                            resultSet.getObject("id", UUID.class),
+                            resultSet.getString("status"),
+                            resultSet.getObject("rider_id", UUID.class),
+                            resultSet.getObject("last_latitude", Double.class),
+                            resultSet.getObject("last_longitude", Double.class),
+                            updatedAt == null ? null : updatedAt.toInstant());
+                },
+                orderId);
+        return rows.stream().findFirst();
+    }
+
+    public List<UUID> findActiveOrderIdsByRiderId(UUID riderId) {
+        return jdbcTemplate.query(
+                "SELECT order_id FROM rider_assignments WHERE rider_id = ? AND status = 'ACTIVE'",
+                (resultSet, rowNum) -> resultSet.getObject("order_id", UUID.class),
                 riderId);
     }
 

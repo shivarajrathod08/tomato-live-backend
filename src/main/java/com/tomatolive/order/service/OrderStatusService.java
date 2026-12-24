@@ -59,6 +59,7 @@ public class OrderStatusService {
     private final RestaurantRepository restaurantRepository;
     private final RiderRepository riderRepository;
     private final OutboxEventRepository outboxEventRepository;
+    private final OrderTrackingBroadcaster orderTrackingBroadcaster;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
@@ -68,6 +69,7 @@ public class OrderStatusService {
             RestaurantRepository restaurantRepository,
             RiderRepository riderRepository,
             OutboxEventRepository outboxEventRepository,
+            OrderTrackingBroadcaster orderTrackingBroadcaster,
             ObjectMapper objectMapper,
             Clock clock) {
         this.orderRepository = orderRepository;
@@ -75,6 +77,7 @@ public class OrderStatusService {
         this.restaurantRepository = restaurantRepository;
         this.riderRepository = riderRepository;
         this.outboxEventRepository = outboxEventRepository;
+        this.orderTrackingBroadcaster = orderTrackingBroadcaster;
         this.objectMapper = objectMapper;
         this.clock = clock;
     }
@@ -168,7 +171,15 @@ public class OrderStatusService {
             }
         }
 
+        orderTrackingBroadcaster.publishAfterCommit(order.id());
         return new OrderReadinessResponse(order.id(), targetStatus, order.paymentStatus());
+    }
+
+    @Transactional(readOnly = true)
+    public void authorizeOrderAccess(AuthenticatedPrincipal principal, UUID orderId) {
+        OrderDetailSnapshot order = orderRepository.findById(orderId)
+                .orElseThrow(this::orderNotFound);
+        authorizeOrderRead(principal, order);
     }
 
     @Transactional(readOnly = true)

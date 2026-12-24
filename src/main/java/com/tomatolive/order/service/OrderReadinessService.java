@@ -29,6 +29,7 @@ public class OrderReadinessService {
     private final RestaurantRepository restaurantRepository;
     private final OrderRepository orderRepository;
     private final OutboxEventRepository outboxEventRepository;
+    private final OrderTrackingBroadcaster orderTrackingBroadcaster;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
@@ -36,11 +37,13 @@ public class OrderReadinessService {
             RestaurantRepository restaurantRepository,
             OrderRepository orderRepository,
             OutboxEventRepository outboxEventRepository,
+            OrderTrackingBroadcaster orderTrackingBroadcaster,
             ObjectMapper objectMapper,
             Clock clock) {
         this.restaurantRepository = restaurantRepository;
         this.orderRepository = orderRepository;
         this.outboxEventRepository = outboxEventRepository;
+        this.orderTrackingBroadcaster = orderTrackingBroadcaster;
         this.objectMapper = objectMapper;
         this.clock = clock;
     }
@@ -67,7 +70,8 @@ public class OrderReadinessService {
         }
 
         if (STATUS_READY.equals(order.status())) {
-            return new OrderReadinessResponse(order.id(), STATUS_READY, order.paymentStatus());
+            orderTrackingBroadcaster.publishAfterCommit(order.id());
+        return new OrderReadinessResponse(order.id(), STATUS_READY, order.paymentStatus());
         }
 
         if (!ALLOWED_SOURCE_STATUSES.contains(order.status())) {
@@ -102,6 +106,7 @@ public class OrderReadinessService {
                     now);
         }
 
+        orderTrackingBroadcaster.publishAfterCommit(order.id());
         return new OrderReadinessResponse(order.id(), STATUS_READY, order.paymentStatus());
     }
 
