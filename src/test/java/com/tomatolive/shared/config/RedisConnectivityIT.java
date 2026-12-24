@@ -10,15 +10,13 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
 
 @Tag("redis")
 @EnabledIfEnvironmentVariable(named = "TEST_REDIS_HOST", matches = ".+")
 public class RedisConnectivityIT {
 
-    private static final String REDIS_CONFIG_CLASS_NAME =
-            "com.tomatolive.shared.config.RedisConfiguration";
-    private static final String CONNECTION_FACTORY_CLASS_NAME =
-            "org.springframework.data.redis.connection.RedisConnectionFactory";
     private static final Set<String> ALLOWED_LOOPBACK_HOSTS = Set.of("127.0.0.1", "localhost", "::1");
 
     @Test
@@ -29,11 +27,8 @@ public class RedisConnectivityIT {
         String timeoutSeconds = optionalEnv("TEST_REDIS_TIMEOUT_SECONDS", "5");
         String password = System.getenv("TEST_REDIS_PASSWORD");
 
-        Class<?> configClass = requireClass(REDIS_CONFIG_CLASS_NAME, "RedisConfiguration is not implemented yet.");
-        Class<?> factoryClass = requireClass(CONNECTION_FACTORY_CLASS_NAME, "Spring Data Redis dependency is not added yet.");
-
         ApplicationContextRunner runner = new ApplicationContextRunner()
-                .withUserConfiguration(TestConfig.class, configClass)
+                .withUserConfiguration(TestConfig.class, RedisConfiguration.class)
                 .withPropertyValues(
                         "tomato.redis.host=" + host,
                         "tomato.redis.port=" + port,
@@ -45,12 +40,9 @@ public class RedisConnectivityIT {
 
         runner.run(context -> {
             assertThat(context).hasNotFailed();
-            Object factory = context.getBean(factoryClass);
-            try (AutoCloseable connection = (AutoCloseable) factory.getClass().getMethod("getConnection").invoke(factory)) {
-                Object pong = connection.getClass().getMethod("ping").invoke(connection);
-                assertThat(pong).isEqualTo("PONG");
-            } catch (Exception exception) {
-                throw new AssertionError("Redis PING failed.", exception);
+            RedisConnectionFactory factory = context.getBean(RedisConnectionFactory.class);
+            try (RedisConnection connection = factory.getConnection()) {
+                assertThat(connection.ping()).isEqualTo("PONG");
             }
         });
     }
@@ -69,14 +61,6 @@ public class RedisConnectivityIT {
                     "TEST_REDIS_HOST is not allowed; only loopback hosts (127.0.0.1, localhost, ::1) are permitted.");
         }
         return normalized;
-    }
-
-    private Class<?> requireClass(String className, String message) {
-        try {
-            return Class.forName(className);
-        } catch (ClassNotFoundException exception) {
-            throw new AssertionError(message, exception);
-        }
     }
 
     private static String requireEnv(String name) {

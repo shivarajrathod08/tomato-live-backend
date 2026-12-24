@@ -29,6 +29,7 @@ import org.springframework.http.ResponseEntity;
                 "tomato.redis.database=0",
                 "tomato.redis.timeout-seconds=5",
                 "management.health.db.enabled=false",
+                "management.health.redis.enabled=false",
                 "spring.flyway.enabled=false"
         })
 class TomatoLiveApplicationTest {

@@ -71,6 +71,7 @@ import org.springframework.web.bind.annotation.RestController;
                 "tomato.database.username=test-db-user",
                 "tomato.database.password=test-only-db-password",
                 "management.health.db.enabled=false",
+                "management.health.redis.enabled=false",
                 "spring.flyway.enabled=false"
         })
 @Import({
