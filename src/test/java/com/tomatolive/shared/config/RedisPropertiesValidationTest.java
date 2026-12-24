@@ -19,7 +19,7 @@ class RedisPropertiesValidationTest {
             "com.tomatolive.shared.config.RedisProperties";
     private static final String VALID_HOST = "localhost";
     private static final String VALID_PORT = "6379";
-    private static final String VALID_DATABASE = "0";
+    private static final String VALID_DATABASE = "2";
     private static final String VALID_TIMEOUT_SECONDS = "5";
     private static final String TEST_PASSWORD = "test-only-redis-password-secret";
 
@@ -43,11 +43,11 @@ class RedisPropertiesValidationTest {
                     Object properties = context.getBean(propertiesClass);
                     assertThat(readProperty(properties, "host")).isEqualTo(VALID_HOST);
                     assertThat(readProperty(properties, "port")).isEqualTo(6379);
-                    assertThat(readProperty(properties, "database")).isEqualTo(0);
+                    assertThat(readProperty(properties, "database")).isEqualTo(2);
                     assertThat(readProperty(properties, "timeoutSeconds")).isEqualTo(5L);
                     assertThat(readProperty(properties, "password")).isEqualTo(TEST_PASSWORD);
                     assertThat(properties.toString()).doesNotContain(TEST_PASSWORD);
-                    assertThat(properties.toString()).contains("[REDACTED]");
+                    assertThat(properties.toString()).contains("password=[REDACTED]");
                 },
                 "tomato.redis.host=" + VALID_HOST,
                 "tomato.redis.port=" + VALID_PORT,
@@ -68,7 +68,7 @@ class RedisPropertiesValidationTest {
                     assertThat(readProperty(properties, "database")).isEqualTo(0);
                     assertThat(readProperty(properties, "timeoutSeconds")).isEqualTo(5L);
                     assertThat(readProperty(properties, "password")).isNull();
-                    assertThat(properties.toString()).contains("[REDACTED]");
+                    assertThat(properties.toString()).contains("password=[REDACTED]");
                 },
                 "tomato.redis.host=" + VALID_HOST,
                 "tomato.redis.port=" + VALID_PORT,
@@ -82,7 +82,8 @@ class RedisPropertiesValidationTest {
                 context -> {
                     assertThat(context).hasNotFailed();
                     Object properties = context.getBean(propertiesClass);
-                    assertThat(properties.toString()).contains("[REDACTED]");
+                    assertThat(readProperty(properties, "password")).isEqualTo("   ");
+                    assertThat(properties.toString()).contains("password=[REDACTED]");
                 },
                 "tomato.redis.host=" + VALID_HOST,
                 "tomato.redis.port=" + VALID_PORT,
@@ -130,6 +131,17 @@ class RedisPropertiesValidationTest {
                 "tomato.redis.password=" + TEST_PASSWORD);
     }
 
+    @Test
+    void failsStartupWhenPortIsMissing() {
+        requireRedisPropertiesClass();
+        runExpectingValidationFailure(
+                "port",
+                "tomato.redis.host=" + VALID_HOST,
+                "tomato.redis.database=" + VALID_DATABASE,
+                "tomato.redis.timeout-seconds=" + VALID_TIMEOUT_SECONDS,
+                "tomato.redis.password=" + TEST_PASSWORD);
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {0, -1, 65536, 100000})
     void failsStartupWhenPortIsOutOfRange(int invalidPort) {
@@ -160,7 +172,7 @@ class RedisPropertiesValidationTest {
     void failsStartupWhenTimeoutSecondsIsNotPositive(long invalidTimeout) {
         requireRedisPropertiesClass();
         runExpectingValidationFailure(
-                "timeout",
+                "timeoutSeconds",
                 "tomato.redis.host=" + VALID_HOST,
                 "tomato.redis.port=" + VALID_PORT,
                 "tomato.redis.database=" + VALID_DATABASE,
@@ -172,7 +184,7 @@ class RedisPropertiesValidationTest {
     void failsStartupWhenTimeoutSecondsIsMissing() {
         requireRedisPropertiesClass();
         runExpectingValidationFailure(
-                "timeout",
+                "timeoutSeconds",
                 "tomato.redis.host=" + VALID_HOST,
                 "tomato.redis.port=" + VALID_PORT,
                 "tomato.redis.database=" + VALID_DATABASE,
