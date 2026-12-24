@@ -197,6 +197,52 @@ class PaymentWebhookControllerTest {
     }
 
     @Test
+    void rejectsDuplicateStripeSignatureHeadersWithInvalidWebhookSignature() throws Exception {
+        byte[] rawBody = "{\"id\":\"evt_dup_hdr\"}".getBytes(StandardCharsets.UTF_8);
+        String validHeader = validSignatureHeader(rawBody);
+        long timestamp = FIXED_NOW.getEpochSecond();
+        String wrongSig = computeHmacSha256Hex("wrong-secret", timestamp, rawBody);
+        String invalidHeader = "t=" + timestamp + ",v1=" + wrongSig;
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.add(STRIPE_SIGNATURE_HEADER, validHeader);
+        headers.add(STRIPE_SIGNATURE_HEADER, invalidHeader);
+
+        ResponseEntity<String> response = restTemplate.exchange(
+                WEBHOOK_PATH,
+                HttpMethod.POST,
+                new HttpEntity<>(rawBody, headers),
+                String.class);
+
+        assertInvalidSignatureResponse(response, wrongSig);
+        ArgumentCaptor<byte[]> bodyCaptor = ArgumentCaptor.forClass(byte[].class);
+        ArgumentCaptor<String> headerCaptor = ArgumentCaptor.forClass(String.class);
+        verify(signatureVerifier, times(1)).verify(bodyCaptor.capture(), headerCaptor.capture());
+        assertThat(bodyCaptor.getValue()).isEqualTo(rawBody);
+        assertThat(headerCaptor.getValue()).isEmpty();
+    }
+
+    @Test
+    void handlesEmptyHttpRequestBodyDeterministically() throws Exception {
+        byte[] emptyBody = new byte[0];
+        String validHeader = validSignatureHeader(emptyBody);
+
+        ResponseEntity<String> validResponse = postWebhook(emptyBody, validHeader);
+        assertNotImplementedBoundary(validResponse);
+        verify(signatureVerifier, times(1)).verify(emptyBody, validHeader);
+
+        clearInvocations(signatureVerifier);
+        long timestamp = FIXED_NOW.getEpochSecond();
+        String badSig = computeHmacSha256Hex("wrong-secret", timestamp, emptyBody);
+        String badHeader = "t=" + timestamp + ",v1=" + badSig;
+
+        ResponseEntity<String> invalidResponse = postWebhook(emptyBody, badHeader);
+        assertInvalidSignatureResponse(invalidResponse, badSig);
+        verify(signatureVerifier, times(1)).verify(emptyBody, badHeader);
+    }
+
+    @Test
     void keepsExistingActuatorHealthPublicAndProtectedRoutesAuthenticated() throws Exception {
         ResponseEntity<String> healthResponse = restTemplate.getForEntity("/actuator/health", String.class);
         assertThat(healthResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
