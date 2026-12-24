@@ -18,6 +18,31 @@ public class RiderRepository {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    public void insert(
+            UUID id,
+            UUID userId,
+            String name,
+            int capacity,
+            boolean available,
+            double latitude,
+            double longitude,
+            OffsetDateTime locationUpdatedAt,
+            OffsetDateTime createdAt) {
+        jdbcTemplate.update(
+                "INSERT INTO riders (id, user_id, name, capacity, active_assignments, reserved_offers, "
+                        + "available, last_latitude, last_longitude, location_updated_at, created_at) "
+                        + "VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)",
+                id,
+                userId,
+                name,
+                capacity,
+                available,
+                latitude,
+                longitude,
+                locationUpdatedAt,
+                createdAt);
+    }
+
     public Optional<RiderStateSnapshot> updateAvailabilityByUserId(UUID userId, boolean available) {
         List<RiderStateSnapshot> updated = jdbcTemplate.query(
                 "UPDATE riders "

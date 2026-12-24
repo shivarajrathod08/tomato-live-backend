@@ -3,6 +3,7 @@ package com.tomatolive.auth.config;
 import com.tomatolive.auth.security.JsonAccessDeniedHandler;
 import com.tomatolive.auth.security.JsonAuthenticationEntryPoint;
 import com.tomatolive.auth.security.JwtAuthenticationFilter;
+import com.tomatolive.eval.config.EvalActorsProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -23,7 +24,8 @@ public class SecurityConfiguration {
             HttpSecurity http,
             JwtAuthenticationFilter jwtAuthenticationFilter,
             JsonAuthenticationEntryPoint authenticationEntryPoint,
-            JsonAccessDeniedHandler accessDeniedHandler) throws Exception {
+            JsonAccessDeniedHandler accessDeniedHandler,
+            EvalActorsProperties evalActorsProperties) throws Exception {
         return http
                 .csrf(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
@@ -33,10 +35,14 @@ public class SecurityConfiguration {
                 .exceptionHandling(exception -> exception
                         .authenticationEntryPoint(authenticationEntryPoint)
                         .accessDeniedHandler(accessDeniedHandler))
-                .authorizeHttpRequests(authorize -> authorize
-                        .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login", "/api/payments/webhook").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
-                        .anyRequest().authenticated())
+                .authorizeHttpRequests(authorize -> {
+                    authorize.requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login", "/api/payments/webhook").permitAll();
+                    if (evalActorsProperties.actorsEnabled()) {
+                        authorize.requestMatchers(HttpMethod.POST, "/api/eval/actors").permitAll();
+                    }
+                    authorize.requestMatchers(HttpMethod.GET, "/actuator/health").permitAll();
+                    authorize.anyRequest().authenticated();
+                })
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                 .build();
     }

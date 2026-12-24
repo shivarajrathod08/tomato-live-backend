@@ -44,6 +44,8 @@ tomato:
     password: ${REDIS_PASSWORD:}
   dispatch:
     max-radius-meters: ${DISPATCH_MAX_RADIUS_METERS:10000}
+  eval:
+    actors-enabled: ${EVAL_ACTORS_ENABLED:false}
   workers:
     enabled: ${WORKERS_ENABLED:false}
     worker-id: ${WORKERS_ID:tomato-worker-1}

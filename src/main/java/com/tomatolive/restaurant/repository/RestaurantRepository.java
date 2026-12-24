@@ -1,5 +1,6 @@
 package com.tomatolive.restaurant.repository;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -13,6 +14,24 @@ public class RestaurantRepository {
 
     public RestaurantRepository(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
+    }
+
+    public void insert(
+            UUID id,
+            UUID userId,
+            String name,
+            double latitude,
+            double longitude,
+            OffsetDateTime createdAt) {
+        jdbcTemplate.update(
+                "INSERT INTO restaurants (id, user_id, name, latitude, longitude, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?)",
+                id,
+                userId,
+                name,
+                latitude,
+                longitude,
+                createdAt);
     }
 
     public Optional<UUID> findIdByUserId(UUID userId) {
