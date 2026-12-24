@@ -3,6 +3,8 @@ package com.tomatolive.shared.config;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -15,6 +17,8 @@ class RedisConfigurationTest {
 
     private static final String REDIS_CONFIG_CLASS_NAME =
             "com.tomatolive.shared.config.RedisConfiguration";
+    private static final String REDIS_FACTORY_CLASS_NAME =
+            "org.springframework.data.redis.connection.RedisConnectionFactory";
     private static final String LETTUCE_FACTORY_CLASS_NAME =
             "org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory";
     private static final String TEST_PASSWORD = "test-only-redis-secret-password";
@@ -22,22 +26,30 @@ class RedisConfigurationTest {
     @Test
     void registersSingleLettuceConnectionFactoryWithConfiguredHostPortDatabaseAndTimeout() {
         Class<?> configClass = requireClass(REDIS_CONFIG_CLASS_NAME, "RedisConfiguration is not implemented yet.");
+        Class<?> redisFactoryClass = requireClass(REDIS_FACTORY_CLASS_NAME, "Spring Data Redis dependency is not added yet.");
         Class<?> factoryClass = requireClass(LETTUCE_FACTORY_CLASS_NAME, "Spring Data Redis dependency is not added yet.");
 
         contextRunner(configClass)
                 .withPropertyValues(
-                        "tomato.redis.host=127.0.0.1",
+                        "tomato.redis.host=198.51.100.10",
                         "tomato.redis.port=6380",
                         "tomato.redis.database=3",
                         "tomato.redis.timeout-seconds=7")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(redisFactoryClass);
                     assertThat(context).hasSingleBean(factoryClass);
                     Object factory = context.getBean(factoryClass);
-                    assertThat(invokeNoArg(factory, "getHostName")).isEqualTo("127.0.0.1");
+                    assertThat(invokeNoArg(factory, "getHostName")).isEqualTo("198.51.100.10");
                     assertThat(invokeNoArg(factory, "getPort")).isEqualTo(6380);
                     assertThat(invokeNoArg(factory, "getDatabase")).isEqualTo(3);
                     assertThat(invokeNoArg(factory, "getTimeout")).isEqualTo(Duration.ofSeconds(7).toMillis());
+                    Object clientConfig = invokeNoArg(factory, "getClientConfiguration");
+                    assertThat(invokeNoArg(clientConfig, "getCommandTimeout")).isEqualTo(Duration.ofSeconds(7));
+                    Optional<?> clientOptions = (Optional<?>) invokeNoArg(clientConfig, "getClientOptions");
+                    assertThat(clientOptions).isPresent();
+                    Object socketOptions = invokeNoArg(clientOptions.get(), "getSocketOptions");
+                    assertThat(invokeNoArg(socketOptions, "getConnectTimeout")).isEqualTo(Duration.ofSeconds(7));
                 });
     }
 
@@ -59,6 +71,11 @@ class RedisConfigurationTest {
                     Object standalone = invokeNoArg(factory, "getStandaloneConfiguration");
                     Object redisPassword = invokeNoArg(standalone, "getPassword");
                     assertThat(invokeNoArg(redisPassword, "isPresent")).isEqualTo(true);
+                    char[] passwordChars = (char[]) invokeNoArg(redisPassword, "get");
+                    assertThat(Arrays.equals(passwordChars, TEST_PASSWORD.toCharArray())).isTrue();
+                    assertThat(context.getBean(RedisProperties.class).toString())
+                            .contains("password=[REDACTED]")
+                            .doesNotContain(TEST_PASSWORD);
                 });
     }
 
