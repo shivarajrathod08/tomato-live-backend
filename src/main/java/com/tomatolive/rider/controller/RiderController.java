@@ -6,6 +6,8 @@ import com.tomatolive.rider.dto.RiderStatusResponse;
 import com.tomatolive.rider.dto.UpdateRiderAvailabilityRequest;
 import com.tomatolive.rider.dto.UpdateRiderLocationRequest;
 import com.tomatolive.rider.service.RiderStateService;
+import com.tomatolive.shared.config.OpenApiConfiguration;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
 import java.util.UUID;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -19,6 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/riders")
+@SecurityRequirement(name = OpenApiConfiguration.BEARER_AUTH_SCHEME)
 public class RiderController {
 
     private final RiderStateService riderStateService;

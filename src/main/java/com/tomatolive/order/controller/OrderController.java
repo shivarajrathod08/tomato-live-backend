@@ -8,6 +8,8 @@ import com.tomatolive.order.dto.UpdateOrderStatusRequest;
 import com.tomatolive.order.service.OrderCreationService;
 import com.tomatolive.order.service.OrderReadinessService;
 import com.tomatolive.order.service.OrderStatusService;
+import com.tomatolive.shared.config.OpenApiConfiguration;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -24,6 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/orders")
+@SecurityRequirement(name = OpenApiConfiguration.BEARER_AUTH_SCHEME)
 public class OrderController {
 
     private static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";

@@ -4,6 +4,8 @@ import com.tomatolive.auth.security.AuthenticatedPrincipal;
 import com.tomatolive.dispatch.dto.AcceptOfferResponse;
 import com.tomatolive.dispatch.dto.DispatchOffersResponse;
 import com.tomatolive.dispatch.service.DispatchService;
+import com.tomatolive.shared.config.OpenApiConfiguration;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import java.util.UUID;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -15,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/riders")
+@SecurityRequirement(name = OpenApiConfiguration.BEARER_AUTH_SCHEME)
 public class DispatchOfferController {
 
     private final DispatchService dispatchService;

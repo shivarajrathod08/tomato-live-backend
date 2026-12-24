@@ -4,9 +4,17 @@ import com.tomatolive.payment.dto.VerifiedPaymentEvent;
 import com.tomatolive.payment.service.PaymentWebhookEventParser;
 import com.tomatolive.payment.service.PaymentWebhookProcessingService;
 import com.tomatolive.payment.service.PaymentWebhookSignatureVerifier;
+import com.tomatolive.shared.exception.ApiError;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Collections;
 import java.util.List;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -33,6 +41,40 @@ public class PaymentWebhookController {
     }
 
     @PostMapping("/webhook")
+    @Operation(
+            summary = "Process signed payment webhook event",
+            description = "Accepts X-Signature (or Stripe-Signature) formatted as t=<unix>,v1=<hex> computed with HMAC-SHA256 over <t>.<raw body>. Supports nested evaluator payload {\"id\",\"type\",\"data\":{\"order_id\",\"amount\"}} and legacy flat format.",
+            parameters = {
+                    @Parameter(
+                            name = EVALUATOR_SIGNATURE_HEADER,
+                            in = ParameterIn.HEADER,
+                            description = "HMAC-SHA256 signature header formatted as t=<unix>,v1=<hex>"),
+                    @Parameter(
+                            name = STRIPE_SIGNATURE_HEADER,
+                            in = ParameterIn.HEADER,
+                            description = "Legacy HMAC-SHA256 signature header formatted as t=<unix>,v1=<hex>")
+            },
+            responses = {
+                    @ApiResponse(responseCode = "200", description = "Webhook processed or idempotently ignored"),
+                    @ApiResponse(
+                            responseCode = "400",
+                            description = "Invalid webhook event payload",
+                            content = @Content(
+                                    mediaType = MediaType.APPLICATION_JSON_VALUE,
+                                    schema = @Schema(implementation = ApiError.class))),
+                    @ApiResponse(
+                            responseCode = "401",
+                            description = "Invalid webhook signature",
+                            content = @Content(
+                                    mediaType = MediaType.APPLICATION_JSON_VALUE,
+                                    schema = @Schema(implementation = ApiError.class))),
+                    @ApiResponse(
+                            responseCode = "409",
+                            description = "Payment conflict or amount mismatch",
+                            content = @Content(
+                                    mediaType = MediaType.APPLICATION_JSON_VALUE,
+                                    schema = @Schema(implementation = ApiError.class)))
+            })
     public void handleWebhook(
             @RequestBody(required = false) byte[] rawBody,
             HttpServletRequest request) {

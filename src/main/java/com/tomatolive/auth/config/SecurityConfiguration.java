@@ -40,7 +40,7 @@ public class SecurityConfiguration {
                     if (evalActorsProperties.actorsEnabled()) {
                         authorize.requestMatchers(HttpMethod.POST, "/api/eval/actors").permitAll();
                     }
-                    authorize.requestMatchers(HttpMethod.GET, "/actuator/health").permitAll();
+                    authorize.requestMatchers(HttpMethod.GET, "/actuator/health", "/docs", "/docs/**", "/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs", "/v3/api-docs/**").permitAll();
                     authorize.anyRequest().authenticated();
                 })
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)

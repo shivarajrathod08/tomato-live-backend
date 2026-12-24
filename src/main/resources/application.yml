@@ -16,6 +16,12 @@ spring:
 server:
   port: ${PORT:${SERVER_PORT:8080}}
 
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /docs
+
 management:
   endpoints:
     web:
