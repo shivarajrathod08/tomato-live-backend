@@ -2,7 +2,6 @@ package com.tomatolive.shared.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.lang.reflect.Method;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -15,8 +14,6 @@ import org.springframework.context.annotation.Configuration;
 
 class RedisPropertiesValidationTest {
 
-    private static final String REDIS_PROPERTIES_CLASS_NAME =
-            "com.tomatolive.shared.config.RedisProperties";
     private static final String VALID_HOST = "localhost";
     private static final String VALID_PORT = "6379";
     private static final String VALID_DATABASE = "2";
@@ -36,16 +33,15 @@ class RedisPropertiesValidationTest {
 
     @Test
     void startsWhenRedisConfigurationIsValidWithPasswordAndRedactsPassword() {
-        Class<?> propertiesClass = requireRedisPropertiesClass();
         runWithProperties(
                 context -> {
                     assertThat(context).hasNotFailed();
-                    Object properties = context.getBean(propertiesClass);
-                    assertThat(readProperty(properties, "host")).isEqualTo(VALID_HOST);
-                    assertThat(readProperty(properties, "port")).isEqualTo(6379);
-                    assertThat(readProperty(properties, "database")).isEqualTo(2);
-                    assertThat(readProperty(properties, "timeoutSeconds")).isEqualTo(5L);
-                    assertThat(readProperty(properties, "password")).isEqualTo(TEST_PASSWORD);
+                    RedisProperties properties = context.getBean(RedisProperties.class);
+                    assertThat(properties.host()).isEqualTo(VALID_HOST);
+                    assertThat(properties.port()).isEqualTo(6379);
+                    assertThat(properties.database()).isEqualTo(2);
+                    assertThat(properties.timeoutSeconds()).isEqualTo(5L);
+                    assertThat(properties.password()).isEqualTo(TEST_PASSWORD);
                     assertThat(properties.toString()).doesNotContain(TEST_PASSWORD);
                     assertThat(properties.toString()).contains("password=[REDACTED]");
                 },
@@ -58,16 +54,15 @@ class RedisPropertiesValidationTest {
 
     @Test
     void startsWhenOptionalPasswordIsOmitted() {
-        Class<?> propertiesClass = requireRedisPropertiesClass();
         runWithProperties(
                 context -> {
                     assertThat(context).hasNotFailed();
-                    Object properties = context.getBean(propertiesClass);
-                    assertThat(readProperty(properties, "host")).isEqualTo(VALID_HOST);
-                    assertThat(readProperty(properties, "port")).isEqualTo(6379);
-                    assertThat(readProperty(properties, "database")).isEqualTo(0);
-                    assertThat(readProperty(properties, "timeoutSeconds")).isEqualTo(5L);
-                    assertThat(readProperty(properties, "password")).isNull();
+                    RedisProperties properties = context.getBean(RedisProperties.class);
+                    assertThat(properties.host()).isEqualTo(VALID_HOST);
+                    assertThat(properties.port()).isEqualTo(6379);
+                    assertThat(properties.database()).isEqualTo(0);
+                    assertThat(properties.timeoutSeconds()).isEqualTo(5L);
+                    assertThat(properties.password()).isNull();
                     assertThat(properties.toString()).contains("password=[REDACTED]");
                 },
                 "tomato.redis.host=" + VALID_HOST,
@@ -77,12 +72,11 @@ class RedisPropertiesValidationTest {
 
     @Test
     void startsWhenOptionalPasswordIsBlank() {
-        Class<?> propertiesClass = requireRedisPropertiesClass();
         runWithProperties(
                 context -> {
                     assertThat(context).hasNotFailed();
-                    Object properties = context.getBean(propertiesClass);
-                    assertThat(readProperty(properties, "password")).isEqualTo("   ");
+                    RedisProperties properties = context.getBean(RedisProperties.class);
+                    assertThat(properties.password()).isNotNull().isBlank();
                     assertThat(properties.toString()).contains("password=[REDACTED]");
                 },
                 "tomato.redis.host=" + VALID_HOST,
@@ -95,12 +89,11 @@ class RedisPropertiesValidationTest {
     @ParameterizedTest
     @ValueSource(ints = {1, 65535})
     void startsAtValidPortBoundaries(int port) {
-        Class<?> propertiesClass = requireRedisPropertiesClass();
         runWithProperties(
                 context -> {
                     assertThat(context).hasNotFailed();
-                    Object properties = context.getBean(propertiesClass);
-                    assertThat(readProperty(properties, "port")).isEqualTo(port);
+                    RedisProperties properties = context.getBean(RedisProperties.class);
+                    assertThat(properties.port()).isEqualTo(port);
                 },
                 "tomato.redis.host=" + VALID_HOST,
                 "tomato.redis.port=" + port,
@@ -110,7 +103,6 @@ class RedisPropertiesValidationTest {
 
     @Test
     void failsStartupWhenHostIsMissing() {
-        requireRedisPropertiesClass();
         runExpectingValidationFailure(
                 "host",
                 "tomato.redis.port=" + VALID_PORT,
@@ -121,7 +113,6 @@ class RedisPropertiesValidationTest {
 
     @Test
     void failsStartupWhenHostIsBlank() {
-        requireRedisPropertiesClass();
         runExpectingValidationFailure(
                 "host",
                 "tomato.redis.host=   ",
@@ -133,7 +124,6 @@ class RedisPropertiesValidationTest {
 
     @Test
     void failsStartupWhenPortIsMissing() {
-        requireRedisPropertiesClass();
         runExpectingValidationFailure(
                 "port",
                 "tomato.redis.host=" + VALID_HOST,
@@ -145,7 +135,6 @@ class RedisPropertiesValidationTest {
     @ParameterizedTest
     @ValueSource(ints = {0, -1, 65536, 100000})
     void failsStartupWhenPortIsOutOfRange(int invalidPort) {
-        requireRedisPropertiesClass();
         runExpectingValidationFailure(
                 "port",
                 "tomato.redis.host=" + VALID_HOST,
@@ -157,7 +146,6 @@ class RedisPropertiesValidationTest {
 
     @Test
     void failsStartupWhenDatabaseIndexIsNegative() {
-        requireRedisPropertiesClass();
         runExpectingValidationFailure(
                 "database",
                 "tomato.redis.host=" + VALID_HOST,
@@ -170,7 +158,6 @@ class RedisPropertiesValidationTest {
     @ParameterizedTest
     @ValueSource(longs = {0L, -5L})
     void failsStartupWhenTimeoutSecondsIsNotPositive(long invalidTimeout) {
-        requireRedisPropertiesClass();
         runExpectingValidationFailure(
                 "timeoutSeconds",
                 "tomato.redis.host=" + VALID_HOST,
@@ -182,7 +169,6 @@ class RedisPropertiesValidationTest {
 
     @Test
     void failsStartupWhenTimeoutSecondsIsMissing() {
-        requireRedisPropertiesClass();
         runExpectingValidationFailure(
                 "timeoutSeconds",
                 "tomato.redis.host=" + VALID_HOST,
@@ -209,23 +195,6 @@ class RedisPropertiesValidationTest {
         contextRunner
                 .withPropertyValues(properties)
                 .run(assertions::accept);
-    }
-
-    private Class<?> requireRedisPropertiesClass() {
-        try {
-            return Class.forName(REDIS_PROPERTIES_CLASS_NAME);
-        } catch (ClassNotFoundException exception) {
-            throw new AssertionError("RedisProperties is not implemented yet.", exception);
-        }
-    }
-
-    private Object readProperty(Object target, String accessor) {
-        try {
-            Method method = target.getClass().getMethod(accessor);
-            return method.invoke(target);
-        } catch (Exception exception) {
-            throw new AssertionError("Missing accessor " + accessor + " on RedisProperties.", exception);
-        }
     }
 
     @Configuration

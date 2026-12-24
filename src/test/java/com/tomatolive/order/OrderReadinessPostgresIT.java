@@ -60,6 +60,10 @@ import org.springframework.test.context.DynamicPropertySource;
                 "tomato.security.jwt-expiration-seconds=3600",
                 "tomato.payment.webhook-secret=" + OrderReadinessPostgresIT.TEST_WEBHOOK_SECRET,
                 "tomato.payment.webhook-tolerance-seconds=300",
+                "tomato.redis.host=localhost",
+                "tomato.redis.port=6379",
+                "tomato.redis.database=0",
+                "tomato.redis.timeout-seconds=5",
                 "spring.flyway.enabled=true"
         })
 @Import(OrderReadinessPostgresIT.FixedClockConfiguration.class)

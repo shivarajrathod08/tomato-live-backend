@@ -24,6 +24,10 @@ import org.springframework.http.ResponseEntity;
                 "tomato.database.url=jdbc:postgresql://localhost:5432/tomatolive",
                 "tomato.database.username=test-db-user",
                 "tomato.database.password=test-only-db-password",
+                "tomato.redis.host=localhost",
+                "tomato.redis.port=6379",
+                "tomato.redis.database=0",
+                "tomato.redis.timeout-seconds=5",
                 "management.health.db.enabled=false",
                 "spring.flyway.enabled=false"
         })

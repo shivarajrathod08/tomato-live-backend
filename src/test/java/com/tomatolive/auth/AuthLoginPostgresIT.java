@@ -58,6 +58,10 @@ import org.springframework.transaction.support.TransactionTemplate;
                 "tomato.security.jwt-expiration-seconds=3600",
                 "tomato.payment.webhook-secret=test-only-webhook-secret-value",
                 "tomato.payment.webhook-tolerance-seconds=300",
+                "tomato.redis.host=localhost",
+                "tomato.redis.port=6379",
+                "tomato.redis.database=0",
+                "tomato.redis.timeout-seconds=5",
                 "spring.flyway.enabled=true"
         })
 @Import(AuthLoginPostgresIT.FixedClockConfiguration.class)
