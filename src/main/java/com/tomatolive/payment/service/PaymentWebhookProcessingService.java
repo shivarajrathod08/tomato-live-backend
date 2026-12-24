@@ -29,8 +29,10 @@ public class PaymentWebhookProcessingService {
     private static final String EVENT_FAILED = "payment.failed";
     private static final String STATUS_SUCCEEDED = "SUCCEEDED";
     private static final String STATUS_FAILED = "FAILED";
+    private static final String STATUS_READY = "READY";
     private static final String OUTBOX_AGGREGATE_TYPE_ORDER = "ORDER";
     private static final String OUTBOX_EVENT_PAYMENT_SUCCEEDED = "ORDER_PAYMENT_SUCCEEDED";
+    private static final String OUTBOX_EVENT_READY_FOR_DISPATCH = "ORDER_READY_FOR_DISPATCH";
 
     private final OrderRepository orderRepository;
     private final PaymentRepository paymentRepository;
@@ -127,6 +129,17 @@ public class PaymentWebhookProcessingService {
             if (!outboxInserted) {
                 throw conflict("PAYMENT_CONFLICT", "Payment could not be applied to the order.");
             }
+            if (STATUS_READY.equals(order.status())) {
+                String dispatchPayload = serializeOutboxPayload(
+                        new OrderReadyForDispatchPayload(order.id(), order.restaurantId()));
+                outboxEventRepository.insertIfAbsent(
+                        UUID.randomUUID(),
+                        OUTBOX_AGGREGATE_TYPE_ORDER,
+                        order.id(),
+                        OUTBOX_EVENT_READY_FOR_DISPATCH,
+                        dispatchPayload,
+                        now);
+            }
         }
 
         int updatedEvents = webhookEventRepository.markProcessed(webhookEventId, order.id(), now);
@@ -168,7 +181,7 @@ public class PaymentWebhookProcessingService {
         return new ApiException(HttpStatus.CONFLICT, code, message);
     }
 
-    private String serializeOutboxPayload(OrderPaymentSucceededPayload payload) {
+    private String serializeOutboxPayload(Object payload) {
         try {
             return objectMapper.writeValueAsString(payload);
         } catch (JsonProcessingException exception) {
@@ -192,5 +205,8 @@ public class PaymentWebhookProcessingService {
             String currency,
             String provider,
             String providerReference) {
+    }
+
+    private record OrderReadyForDispatchPayload(UUID orderId, UUID restaurantId) {
     }
 }

@@ -85,9 +85,12 @@ public class OrderRepository {
 
     public Optional<OrderPaymentSnapshot> findForPaymentUpdate(UUID orderId) {
         List<OrderPaymentSnapshot> rows = jdbcTemplate.query(
-                "SELECT id, total_amount, currency, payment_status FROM orders WHERE id = ? FOR UPDATE",
+                "SELECT id, restaurant_id, status, total_amount, currency, payment_status "
+                        + "FROM orders WHERE id = ? FOR UPDATE",
                 (resultSet, rowNum) -> new OrderPaymentSnapshot(
                         resultSet.getObject("id", UUID.class),
+                        resultSet.getObject("restaurant_id", UUID.class),
+                        resultSet.getString("status"),
                         resultSet.getBigDecimal("total_amount"),
                         resultSet.getString("currency"),
                         resultSet.getString("payment_status")),
@@ -101,5 +104,43 @@ public class OrderRepository {
                 paymentStatus,
                 updatedAt,
                 orderId);
+    }
+
+    public Optional<OrderReadinessSnapshot> findForReadinessUpdate(UUID orderId) {
+        List<OrderReadinessSnapshot> rows = jdbcTemplate.query(
+                "SELECT id, restaurant_id, status, payment_status FROM orders WHERE id = ? FOR UPDATE",
+                (resultSet, rowNum) -> new OrderReadinessSnapshot(
+                        resultSet.getObject("id", UUID.class),
+                        resultSet.getObject("restaurant_id", UUID.class),
+                        resultSet.getString("status"),
+                        resultSet.getString("payment_status")),
+                orderId);
+        return rows.stream().findFirst();
+    }
+
+    public int updateStatus(UUID orderId, String status, OffsetDateTime updatedAt) {
+        return jdbcTemplate.update(
+                "UPDATE orders SET status = ?, updated_at = ? WHERE id = ?",
+                status,
+                updatedAt,
+                orderId);
+    }
+
+    public void insertStatusHistory(
+            UUID id,
+            UUID orderId,
+            String fromStatus,
+            String toStatus,
+            UUID changedByUserId,
+            OffsetDateTime occurredAt) {
+        jdbcTemplate.update(
+                "INSERT INTO order_status_history (id, order_id, from_status, to_status, changed_by_user_id, occurred_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?)",
+                id,
+                orderId,
+                fromStatus,
+                toStatus,
+                changedByUserId,
+                occurredAt);
     }
 }

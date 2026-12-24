@@ -2,12 +2,16 @@ package com.tomatolive.order.controller;
 
 import com.tomatolive.auth.security.AuthenticatedPrincipal;
 import com.tomatolive.order.dto.CreateOrderRequest;
+import com.tomatolive.order.dto.OrderReadinessResponse;
 import com.tomatolive.order.dto.OrderResponse;
 import com.tomatolive.order.service.OrderCreationService;
+import com.tomatolive.order.service.OrderReadinessService;
 import jakarta.validation.Valid;
+import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -22,9 +26,13 @@ public class OrderController {
     private static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
     private final OrderCreationService orderCreationService;
+    private final OrderReadinessService orderReadinessService;
 
-    public OrderController(OrderCreationService orderCreationService) {
+    public OrderController(
+            OrderCreationService orderCreationService,
+            OrderReadinessService orderReadinessService) {
         this.orderCreationService = orderCreationService;
+        this.orderReadinessService = orderReadinessService;
     }
 
     @PostMapping
@@ -36,5 +44,14 @@ public class OrderController {
             Authentication authentication) {
         AuthenticatedPrincipal principal = (AuthenticatedPrincipal) authentication.getPrincipal();
         return orderCreationService.createOrder(principal, idempotencyKey, request);
+    }
+
+    @PostMapping("/{orderId}/ready")
+    @PreAuthorize("hasRole('RESTAURANT')")
+    public OrderReadinessResponse markReady(
+            @PathVariable UUID orderId,
+            Authentication authentication) {
+        AuthenticatedPrincipal principal = (AuthenticatedPrincipal) authentication.getPrincipal();
+        return orderReadinessService.markReady(principal, orderId);
     }
 }
