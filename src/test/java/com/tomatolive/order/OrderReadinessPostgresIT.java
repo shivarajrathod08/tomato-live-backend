@@ -197,6 +197,34 @@ class OrderReadinessPostgresIT {
     }
 
     @Test
+    void transitionsAcceptedPaidOrderToReadyAndCreatesSingleDispatchOutboxEvent() {
+        UUID orderId = insertOrder("ACCEPTED", "SUCCEEDED", "ready-accepted-paid-1");
+
+        ResponseEntity<String> response = postReady(orderId, signJwt(restaurantUserId, "RESTAURANT"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(orderStatus(orderId)).isEqualTo("READY");
+        Map<String, Object> historyRow = jdbcTemplate.queryForMap(
+                "SELECT from_status, to_status, changed_by_user_id FROM order_status_history "
+                        + "WHERE order_id = ? AND to_status = 'READY'",
+                orderId);
+        assertThat(historyRow.get("from_status")).isEqualTo("ACCEPTED");
+        assertThat(historyRow.get("changed_by_user_id")).isEqualTo(restaurantUserId);
+        assertThat(countOutboxByType(DISPATCH_EVENT_TYPE)).isEqualTo(1);
+    }
+
+    @Test
+    void transitionsAcceptedPendingOrderToReadyWithoutDispatchEvent() {
+        UUID orderId = insertOrder("ACCEPTED", "PENDING", "ready-accepted-pending-1");
+
+        ResponseEntity<String> response = postReady(orderId, signJwt(restaurantUserId, "RESTAURANT"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(orderStatus(orderId)).isEqualTo("READY");
+        assertThat(countOutboxByType(DISPATCH_EVENT_TYPE)).isZero();
+    }
+
+    @Test
     void transitionsPlacedOrderToReadyWithoutDispatchEventWhenPaymentIsPending() {
         UUID orderId = insertOrder("PLACED", "PENDING", "ready-pending-1");
 
@@ -320,14 +348,38 @@ class OrderReadinessPostgresIT {
     @Test
     void rollsBackOrderStatusAndHistoryWhenDispatchOutboxInsertFails() {
         UUID orderId = insertOrder("PLACED", "SUCCEEDED", "ready-rb-1");
-        createFailingInsertTrigger("outbox_events", "trg_fail_ready_outbox_test", "fn_fail_ready_outbox_test");
+        String sequenceName = "seq_ready_outbox_trigger_test";
+        jdbcTemplate.execute("DROP SEQUENCE IF EXISTS " + sequenceName);
+        jdbcTemplate.execute("CREATE SEQUENCE " + sequenceName + " START 1");
+        jdbcTemplate.execute("""
+                CREATE FUNCTION fn_fail_ready_outbox_test()
+                RETURNS trigger
+                LANGUAGE plpgsql
+                AS $$
+                BEGIN
+                    PERFORM nextval('%s');
+                    RAISE EXCEPTION 'forced dispatch outbox failure' USING ERRCODE = '23514';
+                END;
+                $$
+                """.formatted(sequenceName));
+        jdbcTemplate.execute("""
+                CREATE TRIGGER trg_fail_ready_outbox_test
+                BEFORE INSERT ON outbox_events
+                FOR EACH ROW
+                EXECUTE FUNCTION fn_fail_ready_outbox_test()
+                """);
         try {
             ResponseEntity<String> response = postReady(orderId, signJwt(restaurantUserId, "RESTAURANT"));
+            Boolean triggerInvoked = jdbcTemplate.queryForObject(
+                    "SELECT is_called FROM " + sequenceName,
+                    Boolean.class);
 
+            assertThat(triggerInvoked).isTrue();
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
             assertThat(response.getBody()).contains("\"code\":\"INTERNAL_ERROR\"");
         } finally {
             dropFailingTrigger("outbox_events", "trg_fail_ready_outbox_test", "fn_fail_ready_outbox_test");
+            jdbcTemplate.execute("DROP SEQUENCE IF EXISTS " + sequenceName);
         }
 
         assertThat(orderStatus(orderId)).isEqualTo("PLACED");
@@ -407,25 +459,6 @@ class OrderReadinessPostgresIT {
                 eventType);
         assertThat(count).isNotNull();
         return count;
-    }
-
-    private void createFailingInsertTrigger(String table, String triggerName, String functionName) {
-        jdbcTemplate.execute("""
-                CREATE FUNCTION %s()
-                RETURNS trigger
-                LANGUAGE plpgsql
-                AS $$
-                BEGIN
-                    RAISE EXCEPTION 'forced dispatch outbox failure' USING ERRCODE = '23514';
-                END;
-                $$
-                """.formatted(functionName));
-        jdbcTemplate.execute("""
-                CREATE TRIGGER %s
-                BEFORE INSERT ON %s
-                FOR EACH ROW
-                EXECUTE FUNCTION %s()
-                """.formatted(triggerName, table, functionName));
     }
 
     private void dropFailingTrigger(String table, String triggerName, String functionName) {
