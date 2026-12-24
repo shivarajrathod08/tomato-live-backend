@@ -5,10 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.tomatolive.shared.config.RedisConfiguration;
 import com.tomatolive.shared.config.RedisConnectivityIT;
 import com.tomatolive.shared.config.RedisProperties;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -31,12 +27,9 @@ import org.springframework.data.redis.connection.stream.StreamRecords;
 @EnabledIfEnvironmentVariable(named = "TEST_REDIS_HOST", matches = ".+")
 class DispatchStreamConsumerIT {
 
-    private static final String HANDLER_CLASS = "com.tomatolive.shared.messaging.StreamEventHandler";
-    private static final String CONSUMER_CLASS = "com.tomatolive.shared.messaging.DispatchStreamConsumer";
-
     @Test
     void ensuresGroupIdempotentlyReadsNewMessageHandlesAndAcknowledges() {
-        withRedisContext((factory, client, consumer, handlerClass) -> {
+        withRedisContext((factory, client, consumer) -> {
             String streamKey = "tomato:dispatch:events:c30:" + UUID.randomUUID();
             String groupName = "c30-group-" + UUID.randomUUID();
             try {
@@ -44,19 +37,15 @@ class DispatchStreamConsumerIT {
                 String publishedId = client.publish(streamKey, message);
 
                 List<StreamEventRecord> handled = new ArrayList<>();
-                Object handler = newHandler(handlerClass, handled::add);
+                StreamConsumeResult first = consumer.consumeBatch(
+                        streamKey, groupName, "consumer-a", 10,
+                        Duration.ZERO, Duration.ofMinutes(5), handled::add);
+                StreamConsumeResult second = consumer.consumeBatch(
+                        streamKey, groupName, "consumer-a", 10,
+                        Duration.ZERO, Duration.ofMinutes(5), handled::add);
 
-                Object first = consumeBatch(
-                        consumer, handlerClass, streamKey, groupName, "consumer-a", 10,
-                        Duration.ZERO, Duration.ofMinutes(5), handler);
-                Object second = consumeBatch(
-                        consumer, handlerClass, streamKey, groupName, "consumer-a", 10,
-                        Duration.ZERO, Duration.ofMinutes(5), handler);
-
-                assertThat(invokeMethod(first, "acknowledgedCount")).isEqualTo(1);
-                assertThat(invokeMethod(first, "failedCount")).isEqualTo(0);
-                assertThat(invokeMethod(first, "malformedCount")).isEqualTo(0);
-                assertThat(invokeMethod(second, "acknowledgedCount")).isEqualTo(0);
+                assertThat(first).isEqualTo(new StreamConsumeResult(1, 0, 0));
+                assertThat(second.acknowledgedCount()).isZero();
                 assertThat(handled).hasSize(1);
                 assertThat(handled.get(0).recordId()).isEqualTo(publishedId);
                 assertThat(handled.get(0).message()).isEqualTo(message);
@@ -69,7 +58,7 @@ class DispatchStreamConsumerIT {
 
     @Test
     void recoversIdlePendingMessageFromAnotherConsumerWithoutReclaimingFreshPending() {
-        withRedisContext((factory, client, consumer, handlerClass) -> {
+        withRedisContext((factory, client, consumer) -> {
             String streamKey = "tomato:dispatch:events:c30:" + UUID.randomUUID();
             String groupName = "c30-group-" + UUID.randomUUID();
             try {
@@ -83,19 +72,17 @@ class DispatchStreamConsumerIT {
                 assertThat(pendingCount(factory, streamKey, groupName)).isEqualTo(1L);
 
                 List<StreamEventRecord> handled = new ArrayList<>();
-                Object handler = newHandler(handlerClass, handled::add);
-
-                Object premature = consumeBatch(
-                        consumer, handlerClass, streamKey, groupName, "consumer-b", 10,
-                        Duration.ZERO, Duration.ofMinutes(5), handler);
-                assertThat(invokeMethod(premature, "acknowledgedCount")).isEqualTo(0);
+                StreamConsumeResult premature = consumer.consumeBatch(
+                        streamKey, groupName, "consumer-b", 10,
+                        Duration.ZERO, Duration.ofMinutes(5), handled::add);
+                assertThat(premature.acknowledgedCount()).isZero();
                 assertThat(handled).isEmpty();
                 assertThat(pendingCount(factory, streamKey, groupName)).isEqualTo(1L);
 
-                Object recovered = consumeBatch(
-                        consumer, handlerClass, streamKey, groupName, "consumer-b", 10,
-                        Duration.ZERO, Duration.ZERO, handler);
-                assertThat(invokeMethod(recovered, "acknowledgedCount")).isEqualTo(1);
+                StreamConsumeResult recovered = consumer.consumeBatch(
+                        streamKey, groupName, "consumer-b", 10,
+                        Duration.ZERO, Duration.ZERO, handled::add);
+                assertThat(recovered.acknowledgedCount()).isEqualTo(1);
                 assertThat(handled).hasSize(1);
                 assertThat(handled.get(0).recordId()).isEqualTo(publishedId);
                 assertThat(handled.get(0).message().eventId()).isEqualTo(message.eventId());
@@ -108,7 +95,7 @@ class DispatchStreamConsumerIT {
 
     @Test
     void leavesFailedMessagePendingAndProcessesIndependentValidMessage() {
-        withRedisContext((factory, client, consumer, handlerClass) -> {
+        withRedisContext((factory, client, consumer) -> {
             String streamKey = "tomato:dispatch:events:c30:" + UUID.randomUUID();
             String groupName = "c30-group-" + UUID.randomUUID();
             try {
@@ -117,20 +104,16 @@ class DispatchStreamConsumerIT {
                 String validId = client.publish(streamKey, sampleMessage("ORDER_PAYMENT_SUCCEEDED"));
 
                 List<String> handled = new ArrayList<>();
-                Object handler = newHandler(handlerClass, record -> {
-                    if (record.recordId().equals(failingId)) {
-                        throw new IllegalStateException("downstream failure");
-                    }
-                    handled.add(record.recordId());
-                });
+                StreamConsumeResult result = consumer.consumeBatch(
+                        streamKey, groupName, "consumer-a", 10,
+                        Duration.ZERO, Duration.ofMinutes(5), record -> {
+                            if (record.recordId().equals(failingId)) {
+                                throw new IllegalStateException("downstream failure");
+                            }
+                            handled.add(record.recordId());
+                        });
 
-                Object result = consumeBatch(
-                        consumer, handlerClass, streamKey, groupName, "consumer-a", 10,
-                        Duration.ZERO, Duration.ofMinutes(5), handler);
-
-                assertThat(invokeMethod(result, "acknowledgedCount")).isEqualTo(1);
-                assertThat(invokeMethod(result, "failedCount")).isEqualTo(1);
-                assertThat(invokeMethod(result, "malformedCount")).isEqualTo(0);
+                assertThat(result).isEqualTo(new StreamConsumeResult(1, 1, 0));
                 assertThat(handled).containsExactly(validId);
                 assertThat(pendingCount(factory, streamKey, groupName)).isEqualTo(1L);
             } finally {
@@ -141,7 +124,7 @@ class DispatchStreamConsumerIT {
 
     @Test
     void leavesMalformedStreamEntryPendingWithoutSilentAcknowledgementAndHandlesValidEntry() {
-        withRedisContext((factory, client, consumer, handlerClass) -> {
+        withRedisContext((factory, client, consumer) -> {
             String streamKey = "tomato:dispatch:events:c30:" + UUID.randomUUID();
             String groupName = "c30-group-" + UUID.randomUUID();
             try {
@@ -150,15 +133,11 @@ class DispatchStreamConsumerIT {
                 String validId = client.publish(streamKey, sampleMessage("ORDER_READY_FOR_DISPATCH"));
 
                 List<String> handled = new ArrayList<>();
-                Object handler = newHandler(handlerClass, record -> handled.add(record.recordId()));
+                StreamConsumeResult result = consumer.consumeBatch(
+                        streamKey, groupName, "consumer-a", 2,
+                        Duration.ZERO, Duration.ofMinutes(5), record -> handled.add(record.recordId()));
 
-                Object result = consumeBatch(
-                        consumer, handlerClass, streamKey, groupName, "consumer-a", 2,
-                        Duration.ZERO, Duration.ofMinutes(5), handler);
-
-                assertThat(invokeMethod(result, "acknowledgedCount")).isEqualTo(1);
-                assertThat(invokeMethod(result, "failedCount")).isEqualTo(0);
-                assertThat(invokeMethod(result, "malformedCount")).isEqualTo(1);
+                assertThat(result).isEqualTo(new StreamConsumeResult(1, 0, 1));
                 assertThat(handled).containsExactly(validId);
                 assertThat(pendingCount(factory, streamKey, groupName)).isEqualTo(1L);
             } finally {
@@ -169,7 +148,7 @@ class DispatchStreamConsumerIT {
 
     @Test
     void respectsBoundedBatchSizeAcrossMultipleMessages() {
-        withRedisContext((factory, client, consumer, handlerClass) -> {
+        withRedisContext((factory, client, consumer) -> {
             String streamKey = "tomato:dispatch:events:c30:" + UUID.randomUUID();
             String groupName = "c30-group-" + UUID.randomUUID();
             try {
@@ -179,17 +158,15 @@ class DispatchStreamConsumerIT {
                 client.publish(streamKey, sampleMessage("ORDER_PAYMENT_SUCCEEDED"));
 
                 List<String> handled = new ArrayList<>();
-                Object handler = newHandler(handlerClass, record -> handled.add(record.recordId()));
+                StreamConsumeResult first = consumer.consumeBatch(
+                        streamKey, groupName, "consumer-a", 2,
+                        Duration.ZERO, Duration.ofMinutes(5), record -> handled.add(record.recordId()));
+                StreamConsumeResult second = consumer.consumeBatch(
+                        streamKey, groupName, "consumer-a", 2,
+                        Duration.ZERO, Duration.ofMinutes(5), record -> handled.add(record.recordId()));
 
-                Object first = consumeBatch(
-                        consumer, handlerClass, streamKey, groupName, "consumer-a", 2,
-                        Duration.ZERO, Duration.ofMinutes(5), handler);
-                Object second = consumeBatch(
-                        consumer, handlerClass, streamKey, groupName, "consumer-a", 2,
-                        Duration.ZERO, Duration.ofMinutes(5), handler);
-
-                assertThat(invokeMethod(first, "acknowledgedCount")).isEqualTo(2);
-                assertThat(invokeMethod(second, "acknowledgedCount")).isEqualTo(1);
+                assertThat(first.acknowledgedCount()).isEqualTo(2);
+                assertThat(second.acknowledgedCount()).isEqualTo(1);
                 assertThat(handled).hasSize(3);
                 assertThat(pendingCount(factory, streamKey, groupName)).isZero();
             } finally {
@@ -238,9 +215,6 @@ class DispatchStreamConsumerIT {
         String timeoutSeconds = optionalEnv("TEST_REDIS_TIMEOUT_SECONDS", "5");
         String password = System.getenv("TEST_REDIS_PASSWORD");
 
-        Class<?> handlerClass = requireClass(HANDLER_CLASS);
-        Class<?> consumerClass = requireClass(CONSUMER_CLASS);
-
         ApplicationContextRunner runner = new ApplicationContextRunner()
                 .withUserConfiguration(TestConfig.class, RedisConfiguration.class, RedisStreamClient.class)
                 .withPropertyValues(
@@ -256,71 +230,8 @@ class DispatchStreamConsumerIT {
             assertThat(context).hasNotFailed();
             RedisConnectionFactory factory = context.getBean(RedisConnectionFactory.class);
             RedisStreamClient client = context.getBean(RedisStreamClient.class);
-            Object consumer = newConsumer(consumerClass, client);
-            action.execute(factory, client, consumer, handlerClass);
+            action.execute(factory, client, new DispatchStreamConsumer(client));
         });
-    }
-
-    private Object consumeBatch(
-            Object consumer,
-            Class<?> handlerClass,
-            String streamKey,
-            String groupName,
-            String consumerName,
-            int batchSize,
-            Duration blockTimeout,
-            Duration minIdleTime,
-            Object handler) {
-        return invokeMethod(
-                consumer,
-                "consumeBatch",
-                new Class<?>[]{String.class, String.class, String.class, int.class, Duration.class, Duration.class, handlerClass},
-                streamKey, groupName, consumerName, batchSize, blockTimeout, minIdleTime, handler);
-    }
-
-    private Class<?> requireClass(String className) {
-        try {
-            return Class.forName(className);
-        } catch (ClassNotFoundException exception) {
-            throw new AssertionError(className + " is not implemented yet.", exception);
-        }
-    }
-
-    private Object newConsumer(Class<?> consumerClass, RedisStreamClient client) {
-        try {
-            Constructor<?> constructor = consumerClass.getConstructor(RedisStreamClient.class);
-            return constructor.newInstance(client);
-        } catch (Exception exception) {
-            throw new AssertionError("Failed creating DispatchStreamConsumer.", exception);
-        }
-    }
-
-    private Object newHandler(Class<?> handlerClass, java.util.function.Consumer<StreamEventRecord> delegate) {
-        return Proxy.newProxyInstance(
-                handlerClass.getClassLoader(),
-                new Class<?>[]{handlerClass},
-                (proxy, method, args) -> {
-                    if (method.getName().equals("handle")) {
-                        delegate.accept((StreamEventRecord) args[0]);
-                        return null;
-                    }
-                    throw new UnsupportedOperationException(method.getName());
-                });
-    }
-
-    private Object invokeMethod(Object target, String name) {
-        return invokeMethod(target, name, new Class<?>[0]);
-    }
-
-    private Object invokeMethod(Object target, String name, Class<?>[] parameterTypes, Object... args) {
-        try {
-            Method method = target.getClass().getMethod(name, parameterTypes);
-            return method.invoke(target, args);
-        } catch (InvocationTargetException exception) {
-            throw new AssertionError("Invocation of " + name + " failed.", exception.getCause());
-        } catch (Exception exception) {
-            throw new AssertionError("Failed invoking " + name + " on " + target.getClass().getName(), exception);
-        }
     }
 
     private static String requireEnv(String name) {
@@ -338,11 +249,7 @@ class DispatchStreamConsumerIT {
 
     @FunctionalInterface
     interface ConsumerTestAction {
-        void execute(
-                RedisConnectionFactory factory,
-                RedisStreamClient client,
-                Object consumer,
-                Class<?> handlerClass);
+        void execute(RedisConnectionFactory factory, RedisStreamClient client, DispatchStreamConsumer consumer);
     }
 
     @Configuration

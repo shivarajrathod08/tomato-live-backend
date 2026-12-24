@@ -7,9 +7,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.RedisStreamCommands.XClaimOptions;
+import org.springframework.data.redis.connection.RedisStreamCommands.XPendingOptions;
 import org.springframework.data.redis.connection.stream.ByteRecord;
+import org.springframework.data.redis.connection.stream.PendingMessage;
+import org.springframework.data.redis.connection.stream.PendingMessages;
 import org.springframework.data.redis.connection.stream.ReadOffset;
 import org.springframework.data.redis.connection.stream.RecordId;
 import org.springframework.data.redis.connection.stream.StreamOffset;
@@ -86,7 +91,7 @@ public class RedisStreamClient {
         if (count <= 0) {
             throw new IllegalArgumentException("Read count must be positive.");
         }
-        validateBlockTimeout(blockTimeout);
+        validateTimeoutDuration(blockTimeout, "Block timeout");
         byte[] keyBytes = encodeUtf8(streamKey);
         StreamReadOptions options = StreamReadOptions.empty().count(count);
         if (!blockTimeout.isZero()) {
@@ -112,6 +117,82 @@ public class RedisStreamClient {
             }
             throw new RedisStreamException(
                     "Failed to read consumer group " + groupName + " from Redis stream " + streamKey
+                            + " (" + exception.getClass().getSimpleName() + ").");
+        }
+    }
+
+    public StreamBatch readGroupBatch(
+            String streamKey,
+            String groupName,
+            String consumerName,
+            int count,
+            Duration blockTimeout) {
+        requireNonBlank(streamKey, "streamKey");
+        requireNonBlank(groupName, "groupName");
+        requireNonBlank(consumerName, "consumerName");
+        if (count <= 0) {
+            throw new IllegalArgumentException("Read count must be positive.");
+        }
+        validateTimeoutDuration(blockTimeout, "Block timeout");
+        byte[] keyBytes = encodeUtf8(streamKey);
+        StreamReadOptions options = StreamReadOptions.empty().count(count);
+        if (!blockTimeout.isZero()) {
+            options = options.block(blockTimeout);
+        }
+        StreamOffset<byte[]> offset = StreamOffset.create(keyBytes, ReadOffset.lastConsumed());
+        try (RedisConnection connection = connectionFactory.getConnection()) {
+            List<ByteRecord> rawRecords = readGroupRecords(connection, groupName, consumerName, options, offset);
+            return decodeBatch(streamKey, rawRecords);
+        } catch (RuntimeException exception) {
+            if (isRedisProtocolError(exception, NOGROUP_ERROR)) {
+                throw new RedisStreamException(
+                        "Missing Redis stream or consumer group " + groupName + " for stream " + streamKey + ".");
+            }
+            throw new RedisStreamException(
+                    "Failed to read consumer group " + groupName + " from Redis stream " + streamKey
+                            + " (" + exception.getClass().getSimpleName() + ").");
+        }
+    }
+
+    public StreamBatch claimIdlePendingBatch(
+            String streamKey,
+            String groupName,
+            String consumerName,
+            Duration minIdleTime,
+            int count) {
+        requireNonBlank(streamKey, "streamKey");
+        requireNonBlank(groupName, "groupName");
+        requireNonBlank(consumerName, "consumerName");
+        validateTimeoutDuration(minIdleTime, "Min idle time");
+        if (count <= 0) {
+            throw new IllegalArgumentException("Claim count must be positive.");
+        }
+        byte[] keyBytes = encodeUtf8(streamKey);
+        try (RedisConnection connection = connectionFactory.getConnection()) {
+            PendingMessages pending = connection.streamCommands().xPending(
+                    keyBytes, groupName, XPendingOptions.range(Range.unbounded(), (long) count));
+            if (pending == null || pending.isEmpty()) {
+                return new StreamBatch(List.of(), 0);
+            }
+            List<RecordId> eligibleIds = new ArrayList<>();
+            for (PendingMessage message : pending) {
+                if (message.getElapsedTimeSinceLastDelivery().compareTo(minIdleTime) >= 0) {
+                    eligibleIds.add(message.getId());
+                }
+            }
+            if (eligibleIds.isEmpty()) {
+                return new StreamBatch(List.of(), 0);
+            }
+            List<ByteRecord> claimed = connection.streamCommands().xClaim(
+                    keyBytes, groupName, consumerName, XClaimOptions.minIdle(minIdleTime).ids(eligibleIds));
+            return decodeBatch(streamKey, claimed);
+        } catch (RuntimeException exception) {
+            if (isRedisProtocolError(exception, NOGROUP_ERROR)) {
+                throw new RedisStreamException(
+                        "Missing Redis stream or consumer group " + groupName + " for stream " + streamKey + ".");
+            }
+            throw new RedisStreamException(
+                    "Failed to claim idle pending records for group " + groupName + " on Redis stream " + streamKey
                             + " (" + exception.getClass().getSimpleName() + ").");
         }
     }
@@ -165,6 +246,26 @@ public class RedisStreamClient {
                 streamOffset);
     }
 
+    private StreamBatch decodeBatch(String streamKey, List<ByteRecord> rawRecords) {
+        if (rawRecords == null || rawRecords.isEmpty()) {
+            return new StreamBatch(List.of(), 0);
+        }
+        List<StreamEventRecord> validRecords = new ArrayList<>(rawRecords.size());
+        int malformedCount = 0;
+        for (ByteRecord rawRecord : rawRecords) {
+            if (rawRecord == null) {
+                malformedCount++;
+                continue;
+            }
+            try {
+                validRecords.add(decodeRecord(streamKey, rawRecord));
+            } catch (RedisStreamException exception) {
+                malformedCount++;
+            }
+        }
+        return new StreamBatch(validRecords, malformedCount);
+    }
+
     private StreamEventRecord decodeRecord(String streamKey, ByteRecord rawRecord) {
         RecordId recordId = rawRecord.getId();
         if (recordId == null || recordId.getValue() == null || recordId.getValue().isBlank()) {
@@ -209,15 +310,15 @@ public class RedisStreamClient {
         }
     }
 
-    private static void validateBlockTimeout(Duration blockTimeout) {
-        if (blockTimeout == null || blockTimeout.isNegative()) {
-            throw new IllegalArgumentException("Block timeout must not be null or negative.");
+    static void validateTimeoutDuration(Duration duration, String label) {
+        if (duration == null || duration.isNegative()) {
+            throw new IllegalArgumentException(label + " must not be null or negative.");
         }
-        if (!blockTimeout.isZero() && blockTimeout.compareTo(MIN_POSITIVE_BLOCK_TIMEOUT) < 0) {
-            throw new IllegalArgumentException("Block timeout must be zero or at least 1 millisecond.");
+        if (!duration.isZero() && duration.compareTo(MIN_POSITIVE_BLOCK_TIMEOUT) < 0) {
+            throw new IllegalArgumentException(label + " must be zero or at least 1 millisecond.");
         }
-        if (blockTimeout.compareTo(MAX_BLOCK_TIMEOUT) > 0) {
-            throw new IllegalArgumentException("Block timeout exceeds maximum supported milliseconds.");
+        if (duration.compareTo(MAX_BLOCK_TIMEOUT) > 0) {
+            throw new IllegalArgumentException(label + " exceeds maximum supported milliseconds.");
         }
     }
 
