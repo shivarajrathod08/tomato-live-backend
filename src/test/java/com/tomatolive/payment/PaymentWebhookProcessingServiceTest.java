@@ -5,12 +5,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomatolive.order.repository.OrderRepository;
 import com.tomatolive.payment.dto.VerifiedPaymentEvent;
 import com.tomatolive.payment.repository.PaymentRepository;
 import com.tomatolive.payment.repository.PaymentWebhookEventRepository;
 import com.tomatolive.payment.service.PaymentWebhookProcessingService;
 import com.tomatolive.shared.exception.ApiException;
+import com.tomatolive.shared.persistence.OutboxEventRepository;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -27,10 +29,11 @@ class PaymentWebhookProcessingServiceTest {
         OrderRepository orderRepository = mock(OrderRepository.class);
         PaymentRepository paymentRepository = mock(PaymentRepository.class);
         PaymentWebhookEventRepository webhookEventRepository = mock(PaymentWebhookEventRepository.class);
+        OutboxEventRepository outboxEventRepository = mock(OutboxEventRepository.class);
         Clock clock = Clock.fixed(Instant.parse("2026-12-24T06:00:00Z"), ZoneOffset.UTC);
 
         PaymentWebhookProcessingService service = new PaymentWebhookProcessingService(
-                orderRepository, paymentRepository, webhookEventRepository, clock);
+                orderRepository, paymentRepository, webhookEventRepository, outboxEventRepository, new ObjectMapper(), clock);
 
         VerifiedPaymentEvent unsupported = new VerifiedPaymentEvent(
                 "evt_unsupported",
@@ -49,6 +52,6 @@ class PaymentWebhookProcessingServiceTest {
                     assertThat(apiException.getMessage()).isEqualTo("Invalid webhook event payload.");
                 });
 
-        verifyNoInteractions(webhookEventRepository, orderRepository, paymentRepository);
+        verifyNoInteractions(webhookEventRepository, orderRepository, paymentRepository, outboxEventRepository);
     }
 }

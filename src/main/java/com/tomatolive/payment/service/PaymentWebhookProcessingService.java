@@ -1,5 +1,7 @@
 package com.tomatolive.payment.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomatolive.order.repository.OrderPaymentSnapshot;
 import com.tomatolive.order.repository.OrderRepository;
 import com.tomatolive.payment.dto.VerifiedPaymentEvent;
@@ -7,6 +9,8 @@ import com.tomatolive.payment.repository.PaymentRepository;
 import com.tomatolive.payment.repository.PaymentWebhookEventRepository;
 import com.tomatolive.payment.repository.WebhookEventRecord;
 import com.tomatolive.shared.exception.ApiException;
+import com.tomatolive.shared.persistence.OutboxEventRepository;
+import java.math.BigDecimal;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
@@ -25,20 +29,28 @@ public class PaymentWebhookProcessingService {
     private static final String EVENT_FAILED = "payment.failed";
     private static final String STATUS_SUCCEEDED = "SUCCEEDED";
     private static final String STATUS_FAILED = "FAILED";
+    private static final String OUTBOX_AGGREGATE_TYPE_ORDER = "ORDER";
+    private static final String OUTBOX_EVENT_PAYMENT_SUCCEEDED = "ORDER_PAYMENT_SUCCEEDED";
 
     private final OrderRepository orderRepository;
     private final PaymentRepository paymentRepository;
     private final PaymentWebhookEventRepository webhookEventRepository;
+    private final OutboxEventRepository outboxEventRepository;
+    private final ObjectMapper objectMapper;
     private final Clock clock;
 
     public PaymentWebhookProcessingService(
             OrderRepository orderRepository,
             PaymentRepository paymentRepository,
             PaymentWebhookEventRepository webhookEventRepository,
+            OutboxEventRepository outboxEventRepository,
+            ObjectMapper objectMapper,
             Clock clock) {
         this.orderRepository = orderRepository;
         this.paymentRepository = paymentRepository;
         this.webhookEventRepository = webhookEventRepository;
+        this.outboxEventRepository = outboxEventRepository;
+        this.objectMapper = objectMapper;
         this.clock = clock;
     }
 
@@ -78,8 +90,9 @@ public class PaymentWebhookProcessingService {
             throw conflict("PAYMENT_STATE_CONFLICT", "Order payment has already succeeded.");
         }
 
+        UUID paymentId = UUID.randomUUID();
         boolean paymentInserted = paymentRepository.insertIfNoConflict(
-                UUID.randomUUID(),
+                paymentId,
                 order.id(),
                 PROVIDER_ID,
                 event.providerReference(),
@@ -94,6 +107,26 @@ public class PaymentWebhookProcessingService {
         int updatedOrders = orderRepository.updatePaymentStatus(order.id(), targetStatus, now);
         if (updatedOrders != 1) {
             throw new IllegalStateException("Expected to update exactly one order payment status.");
+        }
+
+        if (STATUS_SUCCEEDED.equals(targetStatus)) {
+            String outboxPayload = serializeOutboxPayload(new OrderPaymentSucceededPayload(
+                    order.id(),
+                    paymentId,
+                    event.amount(),
+                    event.currency(),
+                    PROVIDER_ID,
+                    event.providerReference()));
+            boolean outboxInserted = outboxEventRepository.insertIfAbsent(
+                    UUID.randomUUID(),
+                    OUTBOX_AGGREGATE_TYPE_ORDER,
+                    order.id(),
+                    OUTBOX_EVENT_PAYMENT_SUCCEEDED,
+                    outboxPayload,
+                    now);
+            if (!outboxInserted) {
+                throw conflict("PAYMENT_CONFLICT", "Payment could not be applied to the order.");
+            }
         }
 
         int updatedEvents = webhookEventRepository.markProcessed(webhookEventId, order.id(), now);
@@ -135,6 +168,14 @@ public class PaymentWebhookProcessingService {
         return new ApiException(HttpStatus.CONFLICT, code, message);
     }
 
+    private String serializeOutboxPayload(OrderPaymentSucceededPayload payload) {
+        try {
+            return objectMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("Failed to serialize payment outbox event payload.");
+        }
+    }
+
     private String sha256Hex(byte[] rawBody) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -142,5 +183,14 @@ public class PaymentWebhookProcessingService {
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException("SHA-256 algorithm is unavailable.");
         }
+    }
+
+    private record OrderPaymentSucceededPayload(
+            UUID orderId,
+            UUID paymentId,
+            BigDecimal amount,
+            String currency,
+            String provider,
+            String providerReference) {
     }
 }
