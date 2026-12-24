@@ -426,6 +426,21 @@ class RiderStatePostgresIT {
     }
 
     @Test
+    void returnsNotFoundForNonexistentRiderIdWhenCallerHasProfile() throws Exception {
+        String token = signJwt(riderAUserId, "RIDER");
+        UUID nonexistentRiderId = UUID.randomUUID();
+
+        ResponseEntity<String> response = postJson(
+                "/api/riders/" + nonexistentRiderId + "/location",
+                "{\"lat\":17.385,\"lng\":78.486}",
+                token);
+
+        assertError(response, HttpStatus.NOT_FOUND, "RIDER_NOT_FOUND");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT last_latitude FROM riders WHERE id = ?", Double.class, riderAId)).isNull();
+    }
+
+    @Test
     void rejectsNonRiderRoleOnEvaluatorEndpointWithoutMutatingState() throws Exception {
         UUID customerUserId = UUID.randomUUID();
         insertUser(customerUserId, "eval-customer@example.com", "CUSTOMER");

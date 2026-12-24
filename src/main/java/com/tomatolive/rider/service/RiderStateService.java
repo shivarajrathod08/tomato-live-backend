@@ -54,20 +54,12 @@ public class RiderStateService {
             AuthenticatedPrincipal principal,
             UUID riderId,
             RiderLocationRequest request) {
-        UUID ownRiderId = riderRepository.findIdByUserId(principal.userId())
-                .orElseThrow(this::riderNotFound);
-        if (!ownRiderId.equals(riderId)) {
-            if (riderRepository.existsById(riderId)) {
-                throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Access denied.");
-            }
-            throw riderNotFound();
-        }
         Instant now = clock.instant();
         OffsetDateTime timestamp = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
-        RiderStateSnapshot snapshot = riderRepository.updateLocationByIdAndUserId(
+        return riderRepository.updateLocationByIdAndUserId(
                         riderId, principal.userId(), request.lat(), request.lng(), timestamp)
-                .orElseThrow(this::riderNotFound);
-        return toResponse(snapshot, now);
+                .map(snapshot -> toResponse(snapshot, now))
+                .orElseThrow(() -> resolveLocationUpdateError(principal.userId(), riderId));
     }
 
     public static boolean isOnline(Instant locationUpdatedAt, Instant now) {
@@ -86,6 +78,16 @@ public class RiderStateService {
                 snapshot.latitude(),
                 snapshot.longitude(),
                 snapshot.locationUpdatedAt());
+    }
+
+    private ApiException resolveLocationUpdateError(UUID userId, UUID targetRiderId) {
+        if (riderRepository.findIdByUserId(userId).isEmpty()) {
+            return riderNotFound();
+        }
+        if (riderRepository.existsById(targetRiderId)) {
+            return new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Access denied.");
+        }
+        return riderNotFound();
     }
 
     private ApiException riderNotFound() {
