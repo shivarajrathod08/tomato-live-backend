@@ -56,6 +56,7 @@ class RedisStreamsIT {
                 assertThat(record.message()).isEqualTo(message);
 
                 assertThat(client.readGroup(streamKey, groupName, "consumer-1", 10, Duration.ZERO)).isEmpty();
+                assertThat(client.readGroup(streamKey, groupName, "consumer-1", 10, Duration.ofMillis(50))).isEmpty();
                 assertThat(client.acknowledge(streamKey, groupName, publishedId)).isTrue();
                 assertThat(client.acknowledge(streamKey, groupName, publishedId)).isFalse();
                 assertThat(pendingCount(factory, streamKey, groupName)).isZero();

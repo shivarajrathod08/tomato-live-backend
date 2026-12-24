@@ -1,6 +1,7 @@
 package com.tomatolive.shared.messaging;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -23,7 +24,11 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.RedisSystemException;
+import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.RedisStreamCommands;
+import org.springframework.data.redis.connection.stream.ReadOffset;
 
 class RedisStreamsContractTest {
 
@@ -222,8 +227,41 @@ class RedisStreamsContractTest {
         assertThatThrownBy(() -> client.publish(RedisStreamConstants.DISPATCH_STREAM_KEY, message))
                 .isInstanceOf(RedisStreamException.class)
                 .hasMessageContaining(RedisStreamConstants.DISPATCH_STREAM_KEY)
+                .hasMessageContaining("RedisConnectionFailureException")
                 .hasMessageNotContaining("super-secret-token")
-                .hasMessageNotContaining(SECRET_CREDENTIAL);
+                .hasMessageNotContaining(SECRET_CREDENTIAL)
+                .hasNoCause();
+    }
+
+    @Test
+    void treatsOnlyExactBusyGroupErrorAsIdempotentConsumerGroupCreation() {
+        RedisConnectionFactory connectionFactory = mock(RedisConnectionFactory.class);
+        RedisConnection connection = mock(RedisConnection.class);
+        RedisStreamCommands streamCommands = mock(RedisStreamCommands.class);
+        when(connectionFactory.getConnection()).thenReturn(connection);
+        when(connection.streamCommands()).thenReturn(streamCommands);
+        RedisStreamClient client = new RedisStreamClient(connectionFactory);
+
+        when(streamCommands.xGroupCreate(any(byte[].class), anyString(), any(ReadOffset.class), any(Boolean.class)))
+                .thenThrow(new RedisSystemException(
+                        "Error in execution",
+                        new RuntimeException("BUSYGROUP Consumer Group name already exists")));
+
+        assertThatCode(() -> client.ensureConsumerGroup(
+                RedisStreamConstants.DISPATCH_STREAM_KEY, "dispatch-workers"))
+                .doesNotThrowAnyException();
+
+        when(streamCommands.xGroupCreate(any(byte[].class), anyString(), any(ReadOffset.class), any(Boolean.class)))
+                .thenThrow(new RedisSystemException(
+                        "Error in execution",
+                        new RuntimeException("ERR failed on stream my-BUSYGROUP-stream " + SECRET_CREDENTIAL)));
+
+        assertThatThrownBy(() -> client.ensureConsumerGroup(
+                RedisStreamConstants.DISPATCH_STREAM_KEY, "dispatch-workers"))
+                .isInstanceOf(RedisStreamException.class)
+                .hasMessageContaining("dispatch-workers")
+                .hasMessageNotContaining(SECRET_CREDENTIAL)
+                .hasNoCause();
     }
 
     @Test
@@ -247,6 +285,12 @@ class RedisStreamsContractTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> client.readGroup(
                 RedisStreamConstants.DISPATCH_STREAM_KEY, "dispatch-workers", "worker-1", 1, Duration.ofMillis(-1)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> client.readGroup(
+                RedisStreamConstants.DISPATCH_STREAM_KEY, "dispatch-workers", "worker-1", 1, Duration.ofNanos(500_000)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> client.readGroup(
+                RedisStreamConstants.DISPATCH_STREAM_KEY, "dispatch-workers", "worker-1", 1, Duration.ofSeconds(Long.MAX_VALUE)))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> client.acknowledge(
                 RedisStreamConstants.DISPATCH_STREAM_KEY, "dispatch-workers", ""))

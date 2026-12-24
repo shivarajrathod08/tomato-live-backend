@@ -22,6 +22,8 @@ public class RedisStreamClient {
 
     private static final String BUSYGROUP_ERROR = "BUSYGROUP";
     private static final String NOGROUP_ERROR = "NOGROUP";
+    private static final Duration MIN_POSITIVE_BLOCK_TIMEOUT = Duration.ofMillis(1);
+    private static final Duration MAX_BLOCK_TIMEOUT = Duration.ofMillis(Long.MAX_VALUE);
     private static final int MAX_CAUSE_DEPTH = 16;
 
     private final RedisConnectionFactory connectionFactory;
@@ -50,7 +52,9 @@ public class RedisStreamClient {
         } catch (RedisStreamException exception) {
             throw exception;
         } catch (RuntimeException exception) {
-            throw new RedisStreamException("Failed to publish event to Redis stream " + streamKey + ".", exception);
+            throw new RedisStreamException(
+                    "Failed to publish event to Redis stream " + streamKey
+                            + " (" + exception.getClass().getSimpleName() + ").");
         }
     }
 
@@ -61,11 +65,12 @@ public class RedisStreamClient {
         try (RedisConnection connection = connectionFactory.getConnection()) {
             connection.streamCommands().xGroupCreate(keyBytes, groupName, ReadOffset.from("0-0"), true);
         } catch (RuntimeException exception) {
-            if (containsErrorToken(exception, BUSYGROUP_ERROR)) {
+            if (isRedisProtocolError(exception, BUSYGROUP_ERROR)) {
                 return;
             }
             throw new RedisStreamException(
-                    "Failed to ensure consumer group " + groupName + " on Redis stream " + streamKey + ".", exception);
+                    "Failed to ensure consumer group " + groupName + " on Redis stream " + streamKey
+                            + " (" + exception.getClass().getSimpleName() + ").");
         }
     }
 
@@ -81,19 +86,15 @@ public class RedisStreamClient {
         if (count <= 0) {
             throw new IllegalArgumentException("Read count must be positive.");
         }
-        if (blockTimeout == null || blockTimeout.isNegative()) {
-            throw new IllegalArgumentException("Block timeout must not be null or negative.");
-        }
+        validateBlockTimeout(blockTimeout);
         byte[] keyBytes = encodeUtf8(streamKey);
         StreamReadOptions options = StreamReadOptions.empty().count(count);
         if (!blockTimeout.isZero()) {
             options = options.block(blockTimeout);
         }
+        StreamOffset<byte[]> offset = StreamOffset.create(keyBytes, ReadOffset.lastConsumed());
         try (RedisConnection connection = connectionFactory.getConnection()) {
-            List<ByteRecord> rawRecords = connection.streamCommands().xReadGroup(
-                    org.springframework.data.redis.connection.stream.Consumer.from(groupName, consumerName),
-                    options,
-                    StreamOffset.create(keyBytes, ReadOffset.lastConsumed()));
+            List<ByteRecord> rawRecords = readGroupRecords(connection, groupName, consumerName, options, offset);
             if (rawRecords == null || rawRecords.isEmpty()) {
                 return List.of();
             }
@@ -105,13 +106,13 @@ public class RedisStreamClient {
         } catch (RedisStreamException exception) {
             throw exception;
         } catch (RuntimeException exception) {
-            if (containsErrorToken(exception, NOGROUP_ERROR)) {
+            if (isRedisProtocolError(exception, NOGROUP_ERROR)) {
                 throw new RedisStreamException(
-                        "Missing Redis stream or consumer group " + groupName + " for stream " + streamKey + ".",
-                        exception);
+                        "Missing Redis stream or consumer group " + groupName + " for stream " + streamKey + ".");
             }
             throw new RedisStreamException(
-                    "Failed to read consumer group " + groupName + " from Redis stream " + streamKey + ".", exception);
+                    "Failed to read consumer group " + groupName + " from Redis stream " + streamKey
+                            + " (" + exception.getClass().getSimpleName() + ").");
         }
     }
 
@@ -125,8 +126,8 @@ public class RedisStreamClient {
             return acknowledged != null && acknowledged > 0L;
         } catch (RuntimeException exception) {
             throw new RedisStreamException(
-                    "Failed to acknowledge record on Redis stream " + streamKey + " for group " + groupName + ".",
-                    exception);
+                    "Failed to acknowledge record on Redis stream " + streamKey + " for group " + groupName
+                            + " (" + exception.getClass().getSimpleName() + ").");
         }
     }
 
@@ -149,6 +150,19 @@ public class RedisStreamClient {
             }
         }
         return acknowledgedCount;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<ByteRecord> readGroupRecords(
+            RedisConnection connection,
+            String groupName,
+            String consumerName,
+            StreamReadOptions options,
+            StreamOffset<byte[]> streamOffset) {
+        return connection.streamCommands().xReadGroup(
+                org.springframework.data.redis.connection.stream.Consumer.from(groupName, consumerName),
+                options,
+                streamOffset);
     }
 
     private StreamEventRecord decodeRecord(String streamKey, ByteRecord rawRecord) {
@@ -195,12 +209,27 @@ public class RedisStreamClient {
         }
     }
 
-    private static boolean containsErrorToken(Throwable throwable, String token) {
+    private static void validateBlockTimeout(Duration blockTimeout) {
+        if (blockTimeout == null || blockTimeout.isNegative()) {
+            throw new IllegalArgumentException("Block timeout must not be null or negative.");
+        }
+        if (!blockTimeout.isZero() && blockTimeout.compareTo(MIN_POSITIVE_BLOCK_TIMEOUT) < 0) {
+            throw new IllegalArgumentException("Block timeout must be zero or at least 1 millisecond.");
+        }
+        if (blockTimeout.compareTo(MAX_BLOCK_TIMEOUT) > 0) {
+            throw new IllegalArgumentException("Block timeout exceeds maximum supported milliseconds.");
+        }
+    }
+
+    private static boolean isRedisProtocolError(Throwable throwable, String token) {
         Throwable current = throwable;
         for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++) {
             String message = current.getMessage();
-            if (message != null && message.contains(token)) {
-                return true;
+            if (message != null) {
+                String trimmed = message.trim();
+                if (trimmed.equals(token) || trimmed.startsWith(token + " ")) {
+                    return true;
+                }
             }
             current = current.getCause();
         }
