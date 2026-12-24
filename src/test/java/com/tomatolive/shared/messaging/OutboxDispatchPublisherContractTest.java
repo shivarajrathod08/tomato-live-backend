@@ -24,6 +24,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.springframework.dao.DataAccessResourceFailureException;
 
 class OutboxDispatchPublisherContractTest {
 
@@ -187,7 +188,8 @@ class OutboxDispatchPublisherContractTest {
                 eventId, "ORDER", aggregateId, "ORDER_READY_FOR_DISPATCH", "{\"ok\":true}", 2, createdAt, tokenB);
 
         when(outboxRepository.claimPendingBatch("same-worker", 10, FIXED_NOW, LEASE_DURATION))
-                .thenReturn(List.of(firstClaim), List.of(reclaim));
+                .thenReturn(List.of(firstClaim))
+                .thenReturn(List.of(reclaim));
         when(redisStreamClient.publish(eq(RedisStreamConstants.DISPATCH_STREAM_KEY), any(StreamEventMessage.class)))
                 .thenReturn("1735041600000-0", "1735041600001-0");
         when(outboxRepository.markPublished(eventId, tokenA, "1735041600000-0", FIXED_NOW))
@@ -210,6 +212,73 @@ class OutboxDispatchPublisherContractTest {
                 .containsExactly(eventId, eventId);
         verify(outboxRepository).markPublished(eventId, tokenA, "1735041600000-0", FIXED_NOW);
         verify(outboxRepository).markPublished(eventId, tokenB, "1735041600001-0", FIXED_NOW);
+    }
+
+    @Test
+    void publishesValidEventWhenEarlierEventInBatchIsMalformed() {
+        OutboxEventRepository outboxRepository = mock(OutboxEventRepository.class);
+        RedisStreamClient redisStreamClient = mock(RedisStreamClient.class);
+        Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
+
+        UUID malformedId = UUID.randomUUID();
+        UUID malformedToken = UUID.randomUUID();
+        UUID validId = UUID.randomUUID();
+        UUID validToken = UUID.randomUUID();
+        OutboxEventRecord malformed = new OutboxEventRecord(
+                malformedId, "ORDER", UUID.randomUUID(), "ORDER_READY_FOR_DISPATCH", "   ", 1,
+                Instant.parse("2026-12-24T11:57:00Z"), malformedToken);
+        OutboxEventRecord valid = new OutboxEventRecord(
+                validId, "ORDER", UUID.randomUUID(), "ORDER_PAYMENT_SUCCEEDED", "{\"ok\":true}", 1,
+                Instant.parse("2026-12-24T11:58:00Z"), validToken);
+
+        when(outboxRepository.claimPendingBatch("pub-1", 10, FIXED_NOW, LEASE_DURATION))
+                .thenReturn(List.of(malformed, valid));
+        when(redisStreamClient.publish(eq(RedisStreamConstants.DISPATCH_STREAM_KEY), any(StreamEventMessage.class)))
+                .thenReturn("1735041600002-0");
+        when(outboxRepository.markRetryableFailure(any(UUID.class), any(UUID.class), any(Instant.class), anyString()))
+                .thenReturn(true);
+        when(outboxRepository.markPublished(validId, validToken, "1735041600002-0", FIXED_NOW))
+                .thenReturn(true);
+
+        OutboxDispatchPublisher publisher = new OutboxDispatchPublisher(outboxRepository, redisStreamClient, clock);
+        int count = publisher.publishNextBatch("pub-1", 10, LEASE_DURATION, RETRY_DELAY);
+
+        assertThat(count).isEqualTo(1);
+        ArgumentCaptor<StreamEventMessage> captor = ArgumentCaptor.forClass(StreamEventMessage.class);
+        verify(redisStreamClient, times(1))
+                .publish(eq(RedisStreamConstants.DISPATCH_STREAM_KEY), captor.capture());
+        assertThat(captor.getValue().eventId()).isEqualTo(validId);
+        verify(outboxRepository).markRetryableFailure(
+                eq(malformedId), eq(malformedToken), eq(FIXED_NOW.plus(RETRY_DELAY)), anyString());
+        verify(outboxRepository).markPublished(validId, validToken, "1735041600002-0", FIXED_NOW);
+    }
+
+    @Test
+    void propagatesDatabaseFailureAfterRedisPublishWithoutSchedulingRetry() {
+        OutboxEventRepository outboxRepository = mock(OutboxEventRepository.class);
+        RedisStreamClient redisStreamClient = mock(RedisStreamClient.class);
+        Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
+
+        UUID eventId = UUID.randomUUID();
+        UUID lockToken = UUID.randomUUID();
+        OutboxEventRecord claimed = new OutboxEventRecord(
+                eventId, "ORDER", UUID.randomUUID(), "ORDER_READY_FOR_DISPATCH", "{\"ok\":true}", 1,
+                Instant.parse("2026-12-24T11:58:00Z"), lockToken);
+
+        when(outboxRepository.claimPendingBatch("pub-1", 10, FIXED_NOW, LEASE_DURATION))
+                .thenReturn(List.of(claimed));
+        when(redisStreamClient.publish(eq(RedisStreamConstants.DISPATCH_STREAM_KEY), any(StreamEventMessage.class)))
+                .thenReturn("1735041600003-0");
+        when(outboxRepository.markPublished(eventId, lockToken, "1735041600003-0", FIXED_NOW))
+                .thenThrow(new DataAccessResourceFailureException("db unavailable"));
+
+        OutboxDispatchPublisher publisher = new OutboxDispatchPublisher(outboxRepository, redisStreamClient, clock);
+        assertThatThrownBy(() -> publisher.publishNextBatch("pub-1", 10, LEASE_DURATION, RETRY_DELAY))
+                .isInstanceOf(DataAccessResourceFailureException.class)
+                .hasMessage("db unavailable");
+
+        verify(outboxRepository, never()).markRetryableFailure(
+                any(UUID.class), any(UUID.class), any(Instant.class), anyString());
     }
 
     @Test
