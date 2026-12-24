@@ -319,10 +319,10 @@ class AuthLoginContractTest {
                 .isInstanceOf(SecurityException.class)
                 .hasMessageContaining("signature");
 
-        char lastChar = parts[2].charAt(parts[2].length() - 1);
-        char flippedChar = lastChar == 'a' ? 'b' : 'a';
-        String signatureTamperedToken = parts[0] + "." + parts[1] + "."
-                + parts[2].substring(0, parts[2].length() - 1) + flippedChar;
+        byte[] signatureBytes = Base64.getUrlDecoder().decode(parts[2]);
+        signatureBytes[0] ^= 0x01;
+        String tamperedSignature = Base64.getUrlEncoder().withoutPadding().encodeToString(signatureBytes);
+        String signatureTamperedToken = parts[0] + "." + parts[1] + "." + tamperedSignature;
         assertThatThrownBy(() -> verifyAndDecodeJwt(signatureTamperedToken, TEST_JWT_SECRET, FIXED_INSTANT))
                 .isInstanceOf(SecurityException.class)
                 .hasMessageContaining("signature");
