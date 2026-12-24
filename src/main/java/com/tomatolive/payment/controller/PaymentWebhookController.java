@@ -1,5 +1,6 @@
 package com.tomatolive.payment.controller;
 
+import com.tomatolive.payment.service.PaymentWebhookEventParser;
 import com.tomatolive.payment.service.PaymentWebhookSignatureVerifier;
 import com.tomatolive.shared.exception.ApiException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -18,9 +19,13 @@ public class PaymentWebhookController {
     private static final String STRIPE_SIGNATURE_HEADER = "Stripe-Signature";
 
     private final PaymentWebhookSignatureVerifier signatureVerifier;
+    private final PaymentWebhookEventParser eventParser;
 
-    public PaymentWebhookController(PaymentWebhookSignatureVerifier signatureVerifier) {
+    public PaymentWebhookController(
+            PaymentWebhookSignatureVerifier signatureVerifier,
+            PaymentWebhookEventParser eventParser) {
         this.signatureVerifier = signatureVerifier;
+        this.eventParser = eventParser;
     }
 
     @PostMapping("/webhook")
@@ -29,6 +34,7 @@ public class PaymentWebhookController {
             HttpServletRequest request) {
         byte[] payload = rawBody == null ? new byte[0] : rawBody;
         signatureVerifier.verify(payload, extractSingleSignatureHeader(request));
+        eventParser.parse(payload);
         throw new ApiException(
                 HttpStatus.NOT_IMPLEMENTED,
                 "WEBHOOK_PROCESSING_NOT_IMPLEMENTED",

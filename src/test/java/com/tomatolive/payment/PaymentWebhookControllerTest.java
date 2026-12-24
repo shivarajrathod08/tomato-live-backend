@@ -136,7 +136,9 @@ class PaymentWebhookControllerTest {
 
     @Test
     void acceptsValidSignatureAndStopsAtExplicitNotImplementedBoundary() throws Exception {
-        byte[] rawBody = "{\"id\":\"evt_valid\",\"type\":\"payment.succeeded\"}".getBytes(StandardCharsets.UTF_8);
+        byte[] rawBody = """
+                {"eventId":"evt_valid","eventType":"payment.succeeded","orderId":"11111111-1111-1111-1111-111111111111","providerReference":"pay_valid","amount":125.00,"currency":"INR"}
+                """.getBytes(StandardCharsets.UTF_8);
         String header = validSignatureHeader(rawBody);
 
         ResponseEntity<String> response = postWebhook(rawBody, header);
@@ -149,7 +151,7 @@ class PaymentWebhookControllerTest {
 
     @Test
     void preservesExactJsonWhitespaceAndNewlinesPassedToVerifier() throws Exception {
-        byte[] rawBody = "{\n  \"id\" : \"evt_ws\" ,\n  \"amount\" : 448.25  \n}".getBytes(StandardCharsets.UTF_8);
+        byte[] rawBody = "{\n  \"eventId\" : \"evt_ws\" ,\n  \"eventType\" : \"payment.succeeded\" ,\n  \"orderId\" : \"11111111-1111-1111-1111-111111111111\" ,\n  \"providerReference\" : \"pay_ws\" ,\n  \"amount\" : 448.25 ,\n  \"currency\" : \"INR\"  \n}".getBytes(StandardCharsets.UTF_8);
         String header = validSignatureHeader(rawBody);
 
         ResponseEntity<String> response = postWebhook(rawBody, header);
@@ -162,7 +164,7 @@ class PaymentWebhookControllerTest {
 
     @Test
     void preservesUtf8MultibytePayloadBytesPassedToVerifier() throws Exception {
-        byte[] rawBody = "{\"id\":\"evt_utf8\",\"note\":\"Crème Brûlée 🍕\"}".getBytes(StandardCharsets.UTF_8);
+        byte[] rawBody = "{\"eventId\":\"evt_utf8\",\"eventType\":\"payment.succeeded\",\"orderId\":\"11111111-1111-1111-1111-111111111111\",\"providerReference\":\"pay_utf8\",\"amount\":199.50,\"currency\":\"INR\",\"note\":\"Crème Brûlée 🍕\"}".getBytes(StandardCharsets.UTF_8);
         String header = validSignatureHeader(rawBody);
 
         ResponseEntity<String> response = postWebhook(rawBody, header);
@@ -190,7 +192,7 @@ class PaymentWebhookControllerTest {
         String validHeader = validSignatureHeader(malformedBody);
 
         ResponseEntity<String> validResponse = postWebhook(malformedBody, validHeader);
-        assertNotImplementedBoundary(validResponse);
+        assertInvalidEventResponse(validResponse);
         ArgumentCaptor<byte[]> secondCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(signatureVerifier, times(1)).verify(secondCaptor.capture(), eq(validHeader));
         assertThat(secondCaptor.getValue()).isEqualTo(malformedBody);
@@ -229,7 +231,7 @@ class PaymentWebhookControllerTest {
         String validHeader = validSignatureHeader(emptyBody);
 
         ResponseEntity<String> validResponse = postWebhook(emptyBody, validHeader);
-        assertNotImplementedBoundary(validResponse);
+        assertInvalidEventResponse(validResponse);
         verify(signatureVerifier, times(1)).verify(emptyBody, validHeader);
 
         clearInvocations(signatureVerifier);
@@ -290,6 +292,23 @@ class PaymentWebhookControllerTest {
         assertThat(json.get("error").asText()).isEqualTo("UNAUTHORIZED");
         assertThat(json.get("code").asText()).isEqualTo("INVALID_WEBHOOK_SIGNATURE");
         assertThat(json.get("message").asText()).isEqualTo("Invalid webhook signature.");
+        assertThat(json.get("path").asText()).isEqualTo(WEBHOOK_PATH);
+        assertThat(json.get("details").isEmpty()).isTrue();
+    }
+
+    private void assertInvalidEventResponse(ResponseEntity<String> response) throws Exception {
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getHeaders().getContentType()).isNotNull();
+        assertThat(response.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON)).isTrue();
+        String body = response.getBody();
+        assertThat(body)
+                .isNotNull()
+                .doesNotContain(TEST_WEBHOOK_SECRET);
+        JsonNode json = objectMapper.readTree(body);
+        assertThat(json.get("status").asInt()).isEqualTo(400);
+        assertThat(json.get("error").asText()).isEqualTo("BAD_REQUEST");
+        assertThat(json.get("code").asText()).isEqualTo("INVALID_WEBHOOK_EVENT");
+        assertThat(json.get("message").asText()).isEqualTo("Invalid webhook event payload.");
         assertThat(json.get("path").asText()).isEqualTo(WEBHOOK_PATH);
         assertThat(json.get("details").isEmpty()).isTrue();
     }

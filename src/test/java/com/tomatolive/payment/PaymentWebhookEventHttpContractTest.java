@@ -1,13 +1,17 @@
 package com.tomatolive.payment;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tomatolive.payment.service.PaymentWebhookEventParser;
 import com.tomatolive.payment.service.PaymentWebhookSignatureVerifier;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -19,6 +23,7 @@ import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -77,9 +82,12 @@ class PaymentWebhookEventHttpContractTest {
     @MockitoSpyBean
     private PaymentWebhookSignatureVerifier signatureVerifier;
 
+    @MockitoSpyBean
+    private PaymentWebhookEventParser eventParser;
+
     @BeforeEach
     void resetSpy() {
-        clearInvocations(signatureVerifier);
+        clearInvocations(signatureVerifier, eventParser);
     }
 
     @Test
@@ -91,6 +99,7 @@ class PaymentWebhookEventHttpContractTest {
 
         assertStandardError(response, HttpStatus.UNAUTHORIZED, "INVALID_WEBHOOK_SIGNATURE", "Invalid webhook signature.");
         verify(signatureVerifier, times(1)).verify(malformedBody, badHeader);
+        verify(eventParser, never()).parse(any());
     }
 
     @Test
@@ -102,7 +111,9 @@ class PaymentWebhookEventHttpContractTest {
 
         assertStandardError(response, HttpStatus.BAD_REQUEST, "INVALID_WEBHOOK_EVENT", "Invalid webhook event payload.");
         assertThat(response.getBody()).doesNotContain("secret-marker");
-        verify(signatureVerifier, times(1)).verify(malformedBody, validHeader);
+        InOrder order = inOrder(signatureVerifier, eventParser);
+        order.verify(signatureVerifier, times(1)).verify(malformedBody, validHeader);
+        order.verify(eventParser, times(1)).parse(malformedBody);
     }
 
     @Test
@@ -115,7 +126,9 @@ class PaymentWebhookEventHttpContractTest {
         ResponseEntity<String> response = postWebhook(unsupportedBody, validHeader);
 
         assertStandardError(response, HttpStatus.BAD_REQUEST, "INVALID_WEBHOOK_EVENT", "Invalid webhook event payload.");
-        verify(signatureVerifier, times(1)).verify(unsupportedBody, validHeader);
+        InOrder order = inOrder(signatureVerifier, eventParser);
+        order.verify(signatureVerifier, times(1)).verify(unsupportedBody, validHeader);
+        order.verify(eventParser, times(1)).parse(unsupportedBody);
     }
 
     @Test
@@ -130,9 +143,13 @@ class PaymentWebhookEventHttpContractTest {
                 HttpStatus.NOT_IMPLEMENTED,
                 "WEBHOOK_PROCESSING_NOT_IMPLEMENTED",
                 "Webhook processing is not implemented yet.");
-        ArgumentCaptor<byte[]> bodyCaptor = ArgumentCaptor.forClass(byte[].class);
-        verify(signatureVerifier, times(1)).verify(bodyCaptor.capture(), eq(validHeader));
-        assertThat(bodyCaptor.getValue()).isEqualTo(rawBody);
+        ArgumentCaptor<byte[]> verifiedBodyCaptor = ArgumentCaptor.forClass(byte[].class);
+        ArgumentCaptor<byte[]> parsedBodyCaptor = ArgumentCaptor.forClass(byte[].class);
+        InOrder order = inOrder(signatureVerifier, eventParser);
+        order.verify(signatureVerifier, times(1)).verify(verifiedBodyCaptor.capture(), eq(validHeader));
+        order.verify(eventParser, times(1)).parse(parsedBodyCaptor.capture());
+        assertThat(verifiedBodyCaptor.getValue()).isEqualTo(rawBody);
+        assertThat(parsedBodyCaptor.getValue()).isEqualTo(rawBody);
     }
 
     @Test
@@ -144,6 +161,7 @@ class PaymentWebhookEventHttpContractTest {
 
         assertStandardError(response, HttpStatus.UNAUTHORIZED, "INVALID_WEBHOOK_SIGNATURE", "Invalid webhook signature.");
         verify(signatureVerifier, times(1)).verify(rawBody, badHeader);
+        verify(eventParser, never()).parse(any());
     }
 
     private ResponseEntity<String> postWebhook(byte[] rawBody, String signatureHeader) {
