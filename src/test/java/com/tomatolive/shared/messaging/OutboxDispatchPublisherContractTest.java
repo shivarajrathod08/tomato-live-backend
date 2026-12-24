@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -47,15 +48,16 @@ class OutboxDispatchPublisherContractTest {
 
         UUID eventId = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
         UUID aggregateId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        UUID lockToken = UUID.fromString("dddddddd-dddd-dddd-dddd-dddddddddddd");
         Instant createdAt = Instant.parse("2026-12-24T11:59:00Z");
         String payload = "{\"paymentId\":\"cccccccc-cccc-cccc-cccc-cccccccccccc\"}";
         Object claimed = newOutboxRecord(
-                recordClass, eventId, "ORDER", aggregateId, "ORDER_PAYMENT_SUCCEEDED", payload, 1, createdAt);
+                recordClass, eventId, "ORDER", aggregateId, "ORDER_PAYMENT_SUCCEEDED", payload, 1, createdAt, lockToken);
 
         stubClaimBatch(outboxRepository, List.of(claimed));
         when(redisStreamClient.publish(eq(RedisStreamConstants.DISPATCH_STREAM_KEY), any(StreamEventMessage.class)))
                 .thenReturn("1735041600000-0");
-        stubMarkPublished(outboxRepository, eventId, "pub-1", "1735041600000-0", FIXED_NOW, true);
+        stubMarkPublished(outboxRepository, eventId, lockToken, "1735041600000-0", FIXED_NOW, true);
 
         Object publisher = newPublisher(publisherClass, outboxRepository, redisStreamClient, clock);
         Object count = invokeMethod(
@@ -72,8 +74,8 @@ class OutboxDispatchPublisherContractTest {
                 "pub-1", 10, FIXED_NOW, LEASE_DURATION);
         order.verify(redisStreamClient).publish(eq(RedisStreamConstants.DISPATCH_STREAM_KEY), messageCaptor.capture());
         invokeMethod(order.verify(outboxRepository), "markPublished",
-                new Class<?>[]{UUID.class, String.class, String.class, Instant.class},
-                eventId, "pub-1", "1735041600000-0", FIXED_NOW);
+                new Class<?>[]{UUID.class, UUID.class, String.class, Instant.class},
+                eventId, lockToken, "1735041600000-0", FIXED_NOW);
 
         StreamEventMessage published = messageCaptor.getValue();
         assertThat(published.eventId()).isEqualTo(eventId);
@@ -94,9 +96,10 @@ class OutboxDispatchPublisherContractTest {
         Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
 
         UUID eventId = UUID.randomUUID();
+        UUID lockToken = UUID.randomUUID();
         Object claimed = newOutboxRecord(
                 recordClass, eventId, "ORDER", UUID.randomUUID(), "ORDER_READY_FOR_DISPATCH", SECRET_PAYLOAD, 1,
-                Instant.parse("2026-12-24T11:58:00Z"));
+                Instant.parse("2026-12-24T11:58:00Z"), lockToken);
 
         stubClaimBatch(outboxRepository, List.of(claimed));
         when(redisStreamClient.publish(eq(RedisStreamConstants.DISPATCH_STREAM_KEY), any(StreamEventMessage.class)))
@@ -112,13 +115,13 @@ class OutboxDispatchPublisherContractTest {
 
         assertThat(count).isEqualTo(0);
         invokeMethod(verify(outboxRepository, never()), "markPublished",
-                new Class<?>[]{UUID.class, String.class, String.class, Instant.class},
-                any(UUID.class), anyString(), anyString(), any(Instant.class));
+                new Class<?>[]{UUID.class, UUID.class, String.class, Instant.class},
+                any(UUID.class), any(UUID.class), anyString(), any(Instant.class));
 
         ArgumentCaptor<String> errorCaptor = ArgumentCaptor.forClass(String.class);
         invokeMethod(verify(outboxRepository), "markRetryableFailure",
-                new Class<?>[]{UUID.class, String.class, Instant.class, String.class},
-                eq(eventId), eq("pub-1"), eq(FIXED_NOW.plus(RETRY_DELAY)), errorCaptor.capture());
+                new Class<?>[]{UUID.class, UUID.class, Instant.class, String.class},
+                eq(eventId), eq(lockToken), eq(FIXED_NOW.plus(RETRY_DELAY)), errorCaptor.capture());
         assertThat(errorCaptor.getValue())
                 .isNotBlank()
                 .doesNotContain("secret-outbox-token");
@@ -134,9 +137,10 @@ class OutboxDispatchPublisherContractTest {
         Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
 
         UUID eventId = UUID.randomUUID();
+        UUID lockToken = UUID.randomUUID();
         Object malformed = newOutboxRecord(
                 recordClass, eventId, "ORDER", UUID.randomUUID(), "ORDER_READY_FOR_DISPATCH", "   ", 1,
-                Instant.parse("2026-12-24T11:58:00Z"));
+                Instant.parse("2026-12-24T11:58:00Z"), lockToken);
 
         stubClaimBatch(outboxRepository, List.of(malformed));
         stubMarkRetryableFailure(outboxRepository, true);
@@ -151,11 +155,11 @@ class OutboxDispatchPublisherContractTest {
         assertThat(count).isEqualTo(0);
         verifyNoInteractions(redisStreamClient);
         invokeMethod(verify(outboxRepository, never()), "markPublished",
-                new Class<?>[]{UUID.class, String.class, String.class, Instant.class},
-                any(UUID.class), anyString(), anyString(), any(Instant.class));
+                new Class<?>[]{UUID.class, UUID.class, String.class, Instant.class},
+                any(UUID.class), any(UUID.class), anyString(), any(Instant.class));
         invokeMethod(verify(outboxRepository), "markRetryableFailure",
-                new Class<?>[]{UUID.class, String.class, Instant.class, String.class},
-                eq(eventId), eq("pub-1"), eq(FIXED_NOW.plus(RETRY_DELAY)), anyString());
+                new Class<?>[]{UUID.class, UUID.class, Instant.class, String.class},
+                eq(eventId), eq(lockToken), eq(FIXED_NOW.plus(RETRY_DELAY)), anyString());
     }
 
     @Test
@@ -168,20 +172,22 @@ class OutboxDispatchPublisherContractTest {
         Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
 
         UUID firstId = UUID.randomUUID();
+        UUID firstToken = UUID.randomUUID();
         UUID secondId = UUID.randomUUID();
+        UUID secondToken = UUID.randomUUID();
         Object first = newOutboxRecord(
                 recordClass, firstId, "ORDER", UUID.randomUUID(), "ORDER_PAYMENT_SUCCEEDED", "{\"n\":1}", 1,
-                Instant.parse("2026-12-24T11:57:00Z"));
+                Instant.parse("2026-12-24T11:57:00Z"), firstToken);
         Object second = newOutboxRecord(
                 recordClass, secondId, "ORDER", UUID.randomUUID(), "ORDER_READY_FOR_DISPATCH", "{\"n\":2}", 1,
-                Instant.parse("2026-12-24T11:58:00Z"));
+                Instant.parse("2026-12-24T11:58:00Z"), secondToken);
 
         stubClaimBatch(outboxRepository, List.of(first, second));
         when(redisStreamClient.publish(eq(RedisStreamConstants.DISPATCH_STREAM_KEY), any(StreamEventMessage.class)))
                 .thenThrow(new RedisStreamException("temporary failure"))
                 .thenReturn("1735041600001-0");
         stubMarkRetryableFailure(outboxRepository, true);
-        stubMarkPublished(outboxRepository, secondId, "pub-1", "1735041600001-0", FIXED_NOW, true);
+        stubMarkPublished(outboxRepository, secondId, secondToken, "1735041600001-0", FIXED_NOW, true);
 
         Object publisher = newPublisher(publisherClass, outboxRepository, redisStreamClient, clock);
         Object count = invokeMethod(
@@ -192,15 +198,15 @@ class OutboxDispatchPublisherContractTest {
 
         assertThat(count).isEqualTo(1);
         invokeMethod(verify(outboxRepository), "markRetryableFailure",
-                new Class<?>[]{UUID.class, String.class, Instant.class, String.class},
-                eq(firstId), eq("pub-1"), eq(FIXED_NOW.plus(RETRY_DELAY)), anyString());
+                new Class<?>[]{UUID.class, UUID.class, Instant.class, String.class},
+                eq(firstId), eq(firstToken), eq(FIXED_NOW.plus(RETRY_DELAY)), anyString());
         invokeMethod(verify(outboxRepository), "markPublished",
-                new Class<?>[]{UUID.class, String.class, String.class, Instant.class},
-                eq(secondId), eq("pub-1"), eq("1735041600001-0"), eq(FIXED_NOW));
+                new Class<?>[]{UUID.class, UUID.class, String.class, Instant.class},
+                eq(secondId), eq(secondToken), eq("1735041600001-0"), eq(FIXED_NOW));
     }
 
     @Test
-    void preservesOriginalOutboxEventIdAcrossAtLeastOnceRepublish() {
+    void preservesOriginalOutboxEventIdAndFencesStaleTokenAcrossSameWorkerReclaim() {
         Class<?> recordClass = requireClass(OUTBOX_RECORD_CLASS);
         Class<?> publisherClass = requireClass(PUBLISHER_CLASS);
 
@@ -210,38 +216,47 @@ class OutboxDispatchPublisherContractTest {
 
         UUID eventId = UUID.randomUUID();
         UUID aggregateId = UUID.randomUUID();
+        UUID tokenA = UUID.randomUUID();
+        UUID tokenB = UUID.randomUUID();
         Instant createdAt = Instant.parse("2026-12-24T11:55:00Z");
         Object firstClaim = newOutboxRecord(
-                recordClass, eventId, "ORDER", aggregateId, "ORDER_READY_FOR_DISPATCH", "{\"ok\":true}", 1, createdAt);
-        Object retryClaim = newOutboxRecord(
-                recordClass, eventId, "ORDER", aggregateId, "ORDER_READY_FOR_DISPATCH", "{\"ok\":true}", 2, createdAt);
+                recordClass, eventId, "ORDER", aggregateId, "ORDER_READY_FOR_DISPATCH", "{\"ok\":true}", 1, createdAt, tokenA);
+        Object reclaim = newOutboxRecord(
+                recordClass, eventId, "ORDER", aggregateId, "ORDER_READY_FOR_DISPATCH", "{\"ok\":true}", 2, createdAt, tokenB);
 
-        stubClaimBatchTwoRuns(outboxRepository, List.of(firstClaim), List.of(retryClaim));
+        stubClaimBatchTwoRuns(outboxRepository, List.of(firstClaim), List.of(reclaim));
         when(redisStreamClient.publish(eq(RedisStreamConstants.DISPATCH_STREAM_KEY), any(StreamEventMessage.class)))
                 .thenReturn("1735041600000-0", "1735041600001-0");
-        stubMarkPublished(outboxRepository, eventId, "pub-1", "1735041600000-0", FIXED_NOW, false);
-        stubMarkPublished(outboxRepository, eventId, "pub-2", "1735041600001-0", FIXED_NOW, true);
+        stubMarkPublished(outboxRepository, eventId, tokenA, "1735041600000-0", FIXED_NOW, false);
+        stubMarkPublished(outboxRepository, eventId, tokenB, "1735041600001-0", FIXED_NOW, true);
 
         Object publisher = newPublisher(publisherClass, outboxRepository, redisStreamClient, clock);
         Object firstCount = invokeMethod(
                 publisher,
                 "publishNextBatch",
                 new Class<?>[]{String.class, int.class, Duration.class, Duration.class},
-                "pub-1", 10, LEASE_DURATION, RETRY_DELAY);
+                "same-worker", 10, LEASE_DURATION, RETRY_DELAY);
         Object secondCount = invokeMethod(
                 publisher,
                 "publishNextBatch",
                 new Class<?>[]{String.class, int.class, Duration.class, Duration.class},
-                "pub-2", 10, LEASE_DURATION, RETRY_DELAY);
+                "same-worker", 10, LEASE_DURATION, RETRY_DELAY);
 
+        assertThat(tokenB).isNotEqualTo(tokenA);
         assertThat(firstCount).isEqualTo(0);
         assertThat(secondCount).isEqualTo(1);
         ArgumentCaptor<StreamEventMessage> captor = ArgumentCaptor.forClass(StreamEventMessage.class);
-        verify(redisStreamClient, org.mockito.Mockito.times(2))
+        verify(redisStreamClient, times(2))
                 .publish(eq(RedisStreamConstants.DISPATCH_STREAM_KEY), captor.capture());
         assertThat(captor.getAllValues())
                 .extracting(StreamEventMessage::eventId)
                 .containsExactly(eventId, eventId);
+        invokeMethod(verify(outboxRepository), "markPublished",
+                new Class<?>[]{UUID.class, UUID.class, String.class, Instant.class},
+                eq(eventId), eq(tokenA), eq("1735041600000-0"), eq(FIXED_NOW));
+        invokeMethod(verify(outboxRepository), "markPublished",
+                new Class<?>[]{UUID.class, UUID.class, String.class, Instant.class},
+                eq(eventId), eq(tokenB), eq("1735041600001-0"), eq(FIXED_NOW));
     }
 
     @Test
@@ -316,20 +331,20 @@ class OutboxDispatchPublisherContractTest {
     private void stubMarkPublished(
             OutboxEventRepository repository,
             UUID eventId,
-            String workerId,
+            UUID lockToken,
             String recordId,
             Instant publishedAt,
             boolean result) {
         when(invokeMethod(repository, "markPublished",
-                new Class<?>[]{UUID.class, String.class, String.class, Instant.class},
-                eq(eventId), eq(workerId), eq(recordId), eq(publishedAt)))
+                new Class<?>[]{UUID.class, UUID.class, String.class, Instant.class},
+                eq(eventId), eq(lockToken), eq(recordId), eq(publishedAt)))
                 .thenReturn(result);
     }
 
     private void stubMarkRetryableFailure(OutboxEventRepository repository, boolean result) {
         when(invokeMethod(repository, "markRetryableFailure",
-                new Class<?>[]{UUID.class, String.class, Instant.class, String.class},
-                any(UUID.class), anyString(), any(Instant.class), anyString()))
+                new Class<?>[]{UUID.class, UUID.class, Instant.class, String.class},
+                any(UUID.class), any(UUID.class), any(Instant.class), anyString()))
                 .thenReturn(result);
     }
 
@@ -349,11 +364,13 @@ class OutboxDispatchPublisherContractTest {
             String eventType,
             String payloadJson,
             int attempts,
-            Instant createdAt) {
+            Instant createdAt,
+            UUID lockToken) {
         try {
             Constructor<?> constructor = recordClass.getConstructor(
-                    UUID.class, String.class, UUID.class, String.class, String.class, int.class, Instant.class);
-            return constructor.newInstance(id, aggregateType, aggregateId, eventType, payloadJson, attempts, createdAt);
+                    UUID.class, String.class, UUID.class, String.class, String.class, int.class, Instant.class, UUID.class);
+            return constructor.newInstance(
+                    id, aggregateType, aggregateId, eventType, payloadJson, attempts, createdAt, lockToken);
         } catch (Exception exception) {
             throw new AssertionError("Failed creating OutboxEventRecord.", exception);
         }

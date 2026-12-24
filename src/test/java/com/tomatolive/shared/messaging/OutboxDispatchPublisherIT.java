@@ -123,13 +123,14 @@ class OutboxDispatchPublisherIT {
         assertThat(publishedCount).isEqualTo(1);
 
         Map<String, Object> row = jdbcTemplate.queryForMap(
-                "SELECT status, attempts, locked_at, locked_by, last_error, published_at, stream_record_id "
+                "SELECT status, attempts, locked_at, locked_by, lock_token, last_error, published_at, stream_record_id "
                         + "FROM outbox_events WHERE id = ?",
                 eventId);
         assertThat(row.get("status")).isEqualTo("PUBLISHED");
         assertThat(row.get("attempts")).isEqualTo(1);
         assertThat(row.get("locked_at")).isNull();
         assertThat(row.get("locked_by")).isNull();
+        assertThat(row.get("lock_token")).isNull();
         assertThat(row.get("last_error")).isNull();
         assertThat(row.get("published_at")).isNotNull();
         String streamRecordId = (String) row.get("stream_record_id");
@@ -196,17 +197,92 @@ class OutboxDispatchPublisherIT {
     }
 
     @Test
+    void preventsStaleLockTokenFromOverwritingReclaimedEventEvenForSameWorkerIdentity() {
+        requirePublisherBean();
+        UUID eventId = UUID.randomUUID();
+        Instant now = Instant.now();
+        outboxEventRepository.insertIfAbsent(
+                eventId,
+                "ORDER",
+                UUID.randomUUID(),
+                "ORDER_READY_FOR_DISPATCH",
+                "{\"fenced\":true}",
+                OffsetDateTime.ofInstant(now.minusSeconds(60), ZoneOffset.UTC));
+
+        List<?> firstClaim = (List<?>) invokeMethod(
+                outboxEventRepository,
+                "claimPendingBatch",
+                new Class<?>[]{String.class, int.class, Instant.class, Duration.class},
+                "worker-same", 10, now, LEASE_DURATION);
+        assertThat(firstClaim).hasSize(1);
+        UUID tokenA = (UUID) invokeMethod(firstClaim.get(0), "lockToken");
+        assertThat(tokenA).isNotNull();
+
+        OffsetDateTime staleLockedAt = OffsetDateTime.ofInstant(now.minus(Duration.ofMinutes(10)), ZoneOffset.UTC);
+        jdbcTemplate.update("UPDATE outbox_events SET locked_at = ? WHERE id = ?", staleLockedAt, eventId);
+
+        List<?> reclaim = (List<?>) invokeMethod(
+                outboxEventRepository,
+                "claimPendingBatch",
+                new Class<?>[]{String.class, int.class, Instant.class, Duration.class},
+                "worker-same", 10, now, LEASE_DURATION);
+        assertThat(reclaim).hasSize(1);
+        UUID tokenB = (UUID) invokeMethod(reclaim.get(0), "lockToken");
+        assertThat(tokenB).isNotNull().isNotEqualTo(tokenA);
+
+        Boolean stalePublish = (Boolean) invokeMethod(
+                outboxEventRepository,
+                "markPublished",
+                new Class<?>[]{UUID.class, UUID.class, String.class, Instant.class},
+                eventId, tokenA, "1-0", now);
+        Boolean staleRetry = (Boolean) invokeMethod(
+                outboxEventRepository,
+                "markRetryableFailure",
+                new Class<?>[]{UUID.class, UUID.class, Instant.class, String.class},
+                eventId, tokenA, now.plus(RETRY_DELAY), "stale error");
+
+        assertThat(stalePublish).isFalse();
+        assertThat(staleRetry).isFalse();
+
+        Map<String, Object> midRow = jdbcTemplate.queryForMap(
+                "SELECT status, attempts, lock_token, stream_record_id, last_error FROM outbox_events WHERE id = ?",
+                eventId);
+        assertThat(midRow.get("status")).isEqualTo("PROCESSING");
+        assertThat(midRow.get("attempts")).isEqualTo(2);
+        assertThat(midRow.get("lock_token")).isEqualTo(tokenB);
+        assertThat(midRow.get("stream_record_id")).isNull();
+        assertThat(midRow.get("last_error")).isNull();
+
+        Boolean currentPublish = (Boolean) invokeMethod(
+                outboxEventRepository,
+                "markPublished",
+                new Class<?>[]{UUID.class, UUID.class, String.class, Instant.class},
+                eventId, tokenB, "2-0", now);
+        assertThat(currentPublish).isTrue();
+
+        Map<String, Object> finalRow = jdbcTemplate.queryForMap(
+                "SELECT status, lock_token, locked_by, locked_at, stream_record_id FROM outbox_events WHERE id = ?",
+                eventId);
+        assertThat(finalRow.get("status")).isEqualTo("PUBLISHED");
+        assertThat(finalRow.get("lock_token")).isNull();
+        assertThat(finalRow.get("locked_by")).isNull();
+        assertThat(finalRow.get("locked_at")).isNull();
+        assertThat(finalRow.get("stream_record_id")).isEqualTo("2-0");
+    }
+
+    @Test
     void recoversStaleProcessingClaimAndRepublishesWithSameEventId() {
         Object publisher = requirePublisherBean();
         UUID eventId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
+        UUID staleLockToken = UUID.randomUUID();
         OffsetDateTime staleLockedAt = OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(10);
         jdbcTemplate.update(
                 "INSERT INTO outbox_events "
                         + "(id, aggregate_type, aggregate_id, event_type, payload, status, attempts, "
-                        + "next_attempt_at, locked_at, locked_by, created_at) "
-                        + "VALUES (?, 'ORDER', ?, 'ORDER_READY_FOR_DISPATCH', ?::jsonb, 'PROCESSING', 1, ?, ?, 'crashed-worker', ?)",
-                eventId, orderId, "{\"recovered\":true}", staleLockedAt, staleLockedAt, staleLockedAt);
+                        + "next_attempt_at, locked_at, locked_by, lock_token, created_at) "
+                        + "VALUES (?, 'ORDER', ?, 'ORDER_READY_FOR_DISPATCH', ?::jsonb, 'PROCESSING', 1, ?, ?, 'crashed-worker', ?, ?)",
+                eventId, orderId, "{\"recovered\":true}", staleLockedAt, staleLockedAt, staleLockToken, staleLockedAt);
 
         Object count = invokeMethod(
                 publisher,
@@ -216,11 +292,12 @@ class OutboxDispatchPublisherIT {
         assertThat(count).isEqualTo(1);
 
         Map<String, Object> row = jdbcTemplate.queryForMap(
-                "SELECT status, attempts, locked_by, stream_record_id FROM outbox_events WHERE id = ?",
+                "SELECT status, attempts, locked_by, lock_token, stream_record_id FROM outbox_events WHERE id = ?",
                 eventId);
         assertThat(row.get("status")).isEqualTo("PUBLISHED");
         assertThat(row.get("attempts")).isEqualTo(2);
         assertThat(row.get("locked_by")).isNull();
+        assertThat(row.get("lock_token")).isNull();
         assertThat((String) row.get("stream_record_id")).isNotBlank();
 
         String groupName = "it-recovery-" + UUID.randomUUID();
@@ -257,13 +334,15 @@ class OutboxDispatchPublisherIT {
         assertThat(claimed).hasSize(2);
         assertThat(invokeMethod(claimed.get(0), "id")).isEqualTo(firstId);
         assertThat(invokeMethod(claimed.get(1), "id")).isEqualTo(secondId);
+        UUID firstLockToken = (UUID) invokeMethod(claimed.get(0), "lockToken");
+        assertThat(firstLockToken).isNotNull();
 
         Instant retryAt = claimNow.plus(RETRY_DELAY);
         Boolean marked = (Boolean) invokeMethod(
                 outboxEventRepository,
                 "markRetryableFailure",
-                new Class<?>[]{UUID.class, String.class, Instant.class, String.class},
-                firstId, "batch-worker", retryAt, "temporary redis failure");
+                new Class<?>[]{UUID.class, UUID.class, Instant.class, String.class},
+                firstId, firstLockToken, retryAt, "temporary redis failure");
         assertThat(marked).isTrue();
 
         List<?> beforeRetryDue = (List<?>) invokeMethod(
