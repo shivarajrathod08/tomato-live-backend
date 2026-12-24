@@ -1,8 +1,9 @@
 package com.tomatolive.payment.service;
 
+import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomatolive.payment.dto.VerifiedPaymentEvent;
 import com.tomatolive.shared.exception.ApiException;
@@ -19,69 +20,113 @@ public class PaymentWebhookEventParser {
 
     private static final String INVALID_EVENT_CODE = "INVALID_WEBHOOK_EVENT";
     private static final String INVALID_EVENT_MESSAGE = "Invalid webhook event payload.";
+    private static final int MAX_PAYLOAD_BYTES = 64 * 1024;
+    private static final int MAX_NESTING_DEPTH = 32;
+    private static final int MAX_NUMBER_LENGTH = 32;
     private static final int MAX_IDENTIFIER_LENGTH = 255;
     private static final int MAX_AMOUNT_SCALE = 2;
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("9999999999.99");
     private static final int CURRENCY_LENGTH = 3;
     private static final Set<String> SUPPORTED_EVENT_TYPES = Set.of("payment.succeeded", "payment.failed");
 
-    private final ObjectMapper objectMapper;
+    private final JsonFactory jsonFactory;
 
     public PaymentWebhookEventParser(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper.copy()
-                .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-                .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
-                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        JsonFactory copiedFactory = objectMapper.getFactory().copy();
+        copiedFactory.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+        copiedFactory.setStreamReadConstraints(StreamReadConstraints.builder()
+                .maxNestingDepth(MAX_NESTING_DEPTH)
+                .maxNumberLength(MAX_NUMBER_LENGTH)
+                .maxStringLength(MAX_PAYLOAD_BYTES)
+                .build());
+        this.jsonFactory = copiedFactory;
     }
 
     public VerifiedPaymentEvent parse(byte[] rawBody) {
-        if (rawBody == null || rawBody.length == 0) {
+        if (rawBody == null || rawBody.length == 0 || rawBody.length > MAX_PAYLOAD_BYTES) {
             throw invalidEvent();
         }
 
-        JsonNode root = readObject(rawBody);
-        String eventId = requireNonBlankString(root, "eventId", MAX_IDENTIFIER_LENGTH);
-        String eventType = requireSupportedEventType(root);
-        UUID orderId = requireOrderId(root);
-        String providerReference = requireNonBlankString(root, "providerReference", MAX_IDENTIFIER_LENGTH);
-        BigDecimal amount = requireAmount(root);
-        String currency = requireCurrency(root);
+        String eventId = null;
+        String eventType = null;
+        String rawOrderId = null;
+        String providerReference = null;
+        String rawAmount = null;
+        String currency = null;
 
-        return new VerifiedPaymentEvent(eventId, eventType, orderId, providerReference, amount, currency);
-    }
-
-    private JsonNode readObject(byte[] rawBody) {
-        try {
-            JsonNode root = objectMapper.readTree(rawBody);
-            if (root == null || !root.isObject()) {
+        try (JsonParser parser = jsonFactory.createParser(rawBody)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
                 throw invalidEvent();
             }
-            return root;
+
+            while (parser.nextToken() != JsonToken.END_OBJECT) {
+                if (parser.currentToken() != JsonToken.FIELD_NAME) {
+                    throw invalidEvent();
+                }
+                String fieldName = parser.currentName();
+                JsonToken valueToken = parser.nextToken();
+                if (valueToken == null) {
+                    throw invalidEvent();
+                }
+                switch (fieldName) {
+                    case "eventId" -> eventId = requireStringToken(parser, valueToken);
+                    case "eventType" -> eventType = requireStringToken(parser, valueToken);
+                    case "orderId" -> rawOrderId = requireStringToken(parser, valueToken);
+                    case "providerReference" -> providerReference = requireStringToken(parser, valueToken);
+                    case "amount" -> rawAmount = requireNumberToken(parser, valueToken);
+                    case "currency" -> currency = requireStringToken(parser, valueToken);
+                    default -> parser.skipChildren();
+                }
+            }
+
+            if (parser.nextToken() != null) {
+                throw invalidEvent();
+            }
         } catch (IOException exception) {
             throw invalidEvent();
         }
+
+        return new VerifiedPaymentEvent(
+                validateIdentifier(eventId),
+                validateEventType(eventType),
+                validateOrderId(rawOrderId),
+                validateIdentifier(providerReference),
+                validateAmount(rawAmount),
+                validateCurrency(currency));
     }
 
-    private String requireNonBlankString(JsonNode root, String fieldName, int maxLength) {
-        String value = requireText(root, fieldName);
-        if (value.isBlank() || value.length() > maxLength) {
+    private String requireStringToken(JsonParser parser, JsonToken token) throws IOException {
+        if (token != JsonToken.VALUE_STRING) {
+            throw invalidEvent();
+        }
+        return parser.getText();
+    }
+
+    private String requireNumberToken(JsonParser parser, JsonToken token) throws IOException {
+        if (token != JsonToken.VALUE_NUMBER_INT && token != JsonToken.VALUE_NUMBER_FLOAT) {
+            throw invalidEvent();
+        }
+        return parser.getText();
+    }
+
+    private String validateIdentifier(String value) {
+        if (value == null || isUnicodeBlank(value) || value.length() > MAX_IDENTIFIER_LENGTH) {
             throw invalidEvent();
         }
         return value;
     }
 
-    private String requireSupportedEventType(JsonNode root) {
-        String eventType = requireText(root, "eventType");
-        if (!SUPPORTED_EVENT_TYPES.contains(eventType)) {
+    private String validateEventType(String eventType) {
+        if (eventType == null || !SUPPORTED_EVENT_TYPES.contains(eventType)) {
             throw invalidEvent();
         }
         return eventType;
     }
 
-    private UUID requireOrderId(JsonNode root) {
-        String rawOrderId = requireText(root, "orderId");
+    private UUID validateOrderId(String rawOrderId) {
+        if (rawOrderId == null) {
+            throw invalidEvent();
+        }
         try {
             return UUID.fromString(rawOrderId);
         } catch (IllegalArgumentException exception) {
@@ -89,23 +134,25 @@ public class PaymentWebhookEventParser {
         }
     }
 
-    private BigDecimal requireAmount(JsonNode root) {
-        JsonNode amountNode = root.get("amount");
-        if (amountNode == null || !amountNode.isNumber()) {
+    private BigDecimal validateAmount(String rawAmount) {
+        if (rawAmount == null || rawAmount.indexOf('e') >= 0 || rawAmount.indexOf('E') >= 0) {
             throw invalidEvent();
         }
-        BigDecimal amount = amountNode.decimalValue();
-        if (amount.compareTo(BigDecimal.ZERO) < 0
-                || amount.compareTo(MAX_AMOUNT) > 0
-                || amount.scale() > MAX_AMOUNT_SCALE) {
+        try {
+            BigDecimal amount = new BigDecimal(rawAmount);
+            if (amount.compareTo(BigDecimal.ZERO) < 0
+                    || amount.compareTo(MAX_AMOUNT) > 0
+                    || amount.scale() > MAX_AMOUNT_SCALE) {
+                throw invalidEvent();
+            }
+            return amount.setScale(MAX_AMOUNT_SCALE, RoundingMode.UNNECESSARY);
+        } catch (NumberFormatException | ArithmeticException exception) {
             throw invalidEvent();
         }
-        return amount.setScale(MAX_AMOUNT_SCALE, RoundingMode.UNNECESSARY);
     }
 
-    private String requireCurrency(JsonNode root) {
-        String currency = requireText(root, "currency");
-        if (currency.length() != CURRENCY_LENGTH) {
+    private String validateCurrency(String currency) {
+        if (currency == null || currency.length() != CURRENCY_LENGTH) {
             throw invalidEvent();
         }
         for (int i = 0; i < currency.length(); i++) {
@@ -117,12 +164,8 @@ public class PaymentWebhookEventParser {
         return currency;
     }
 
-    private String requireText(JsonNode root, String fieldName) {
-        JsonNode node = root.get(fieldName);
-        if (node == null || !node.isTextual()) {
-            throw invalidEvent();
-        }
-        return node.textValue();
+    private boolean isUnicodeBlank(String value) {
+        return value.codePoints().allMatch(cp -> Character.isWhitespace(cp) || Character.isSpaceChar(cp));
     }
 
     private ApiException invalidEvent() {

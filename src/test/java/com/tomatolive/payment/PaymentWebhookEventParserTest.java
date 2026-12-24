@@ -180,6 +180,91 @@ class PaymentWebhookEventParserTest {
         assertThat(rawBody).isEqualTo(snapshot);
     }
 
+    @Test
+    void rejectsNestedDuplicateJsonFields() {
+        String nestedDupJson = """
+                {"eventId":"evt_1","eventType":"payment.succeeded","orderId":"%s","providerReference":"pay_1","amount":10.00,"currency":"INR","meta":{"dup":"first","dup":"second-marker"}}
+                """.formatted(ORDER_ID);
+
+        assertInvalidEvent(nestedDupJson, "second-marker");
+    }
+
+    @Test
+    void rejectsTrailingSecondJsonDocument() {
+        String trailingJson = validPayload("evt_1", "payment.succeeded", ORDER_ID.toString(), "pay_1", "10.00", "INR")
+                + " {\"trailing\":\"trailing-marker\"}";
+
+        assertInvalidEvent(trailingJson, "trailing-marker");
+    }
+
+    @Test
+    void rejectsNumericExponentNotationAndHugeExponent() {
+        assertInvalidEvent(
+                validPayload("evt_1", "payment.succeeded", ORDER_ID.toString(), "pay_1", "1e2", "INR"),
+                "evt_1");
+        assertInvalidEvent(
+                validPayload("evt_1", "payment.succeeded", ORDER_ID.toString(), "pay_1", "1.25e2", "INR"),
+                "evt_1");
+        assertInvalidEvent(
+                validPayload("evt_1", "payment.succeeded", ORDER_ID.toString(), "pay_1", "1e-2", "INR"),
+                "evt_1");
+        assertInvalidEvent(
+                validPayload("evt_1", "payment.succeeded", ORDER_ID.toString(), "pay_1", "1e-3", "INR"),
+                "evt_1");
+        assertInvalidEvent(
+                validPayload("evt_1", "payment.succeeded", ORDER_ID.toString(), "pay_1", "1e999999999", "INR"),
+                "1e999999999");
+    }
+
+    @Test
+    void normalizesNegativeZeroDeterministicallyToZeroScaleTwo() {
+        VerifiedPaymentEvent intNegZero = parser.parse(
+                validPayload("evt_nz_1", "payment.succeeded", ORDER_ID.toString(), "pay_1", "-0", "INR")
+                        .getBytes(StandardCharsets.UTF_8));
+        VerifiedPaymentEvent decNegZero = parser.parse(
+                validPayload("evt_nz_2", "payment.succeeded", ORDER_ID.toString(), "pay_2", "-0.00", "INR")
+                        .getBytes(StandardCharsets.UTF_8));
+
+        assertThat(intNegZero.amount()).isEqualTo(new BigDecimal("0.00"));
+        assertThat(intNegZero.amount().signum()).isZero();
+        assertThat(decNegZero.amount()).isEqualTo(new BigDecimal("0.00"));
+        assertThat(decNegZero.amount().signum()).isZero();
+        assertInvalidEvent(
+                validPayload("evt_nz_3", "payment.succeeded", ORDER_ID.toString(), "pay_3", "-0.000", "INR"),
+                "evt_nz_3");
+    }
+
+    @Test
+    void rejectsUnicodeOnlyWhitespaceInRequiredStrings() {
+        for (String blank : new String[]{"\u00A0", "\u2003", "\u2007", "\u202F", "\u3000"}) {
+            assertInvalidEvent(
+                    validPayload(blank, "payment.succeeded", ORDER_ID.toString(), "pay_1", "10.00", "INR"),
+                    "pay_1");
+            assertInvalidEvent(
+                    validPayload("evt_1", "payment.succeeded", ORDER_ID.toString(), blank, "10.00", "INR"),
+                    "evt_1");
+        }
+    }
+
+    @Test
+    void rejectsOversizedPayloadBeyondBound() {
+        String oversized = """
+                {"eventId":"evt_big","eventType":"payment.succeeded","orderId":"%s","providerReference":"pay_1","amount":10.00,"currency":"INR","pad":"%s"}
+                """.formatted(ORDER_ID, "a".repeat(65536));
+
+        assertInvalidEvent(oversized, "evt_big");
+    }
+
+    @Test
+    void rejectsExcessivelyNestedJsonPayload() {
+        String nested = "{\"a\":".repeat(40) + "1" + "}".repeat(40);
+        String deepPayload = """
+                {"eventId":"evt_deep","eventType":"payment.succeeded","orderId":"%s","providerReference":"pay_1","amount":10.00,"currency":"INR","extra":%s}
+                """.formatted(ORDER_ID, nested);
+
+        assertInvalidEvent(deepPayload, "evt_deep");
+    }
+
     private void assertInvalidEvent(String jsonBody, String sensitiveMarker) {
         assertInvalidBytes(jsonBody.getBytes(StandardCharsets.UTF_8), sensitiveMarker);
     }
