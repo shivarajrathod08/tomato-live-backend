@@ -408,6 +408,54 @@ class OrderReadinessPostgresIT {
         assertThat(countOutboxByType(DISPATCH_EVENT_TYPE)).isEqualTo(1);
     }
 
+    @Test
+    void emitsSingleDispatchEventForSimultaneousReadyAndPaymentSuccess() throws Exception {
+        String token = signJwt(restaurantUserId, "RESTAURANT");
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            for (int round = 0; round < 5; round++) {
+                UUID orderId = insertOrder("PLACED", "PENDING", "ready-pay-race-" + round);
+                byte[] webhookBody = """
+                        {"eventId":"evt_race_ready_%d","eventType":"payment.succeeded","orderId":"%s","providerReference":"pay_race_ready_%d","amount":448.25,"currency":"INR"}
+                        """.formatted(round, orderId, round).getBytes(StandardCharsets.UTF_8);
+
+                CountDownLatch ready = new CountDownLatch(2);
+                CountDownLatch start = new CountDownLatch(1);
+
+                Future<ResponseEntity<String>> readyFuture = executor.submit(() -> {
+                    ready.countDown();
+                    start.await(10, TimeUnit.SECONDS);
+                    return postReady(orderId, token);
+                });
+                Future<ResponseEntity<String>> paymentFuture = executor.submit(() -> {
+                    ready.countDown();
+                    start.await(10, TimeUnit.SECONDS);
+                    return postSignedWebhook(webhookBody);
+                });
+
+                assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+                start.countDown();
+
+                assertThat(readyFuture.get(30, TimeUnit.SECONDS).getStatusCode()).isEqualTo(HttpStatus.OK);
+                assertThat(paymentFuture.get(30, TimeUnit.SECONDS).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+                assertThat(orderStatus(orderId)).isEqualTo("READY");
+                assertThat(orderPaymentStatus(orderId)).isEqualTo("SUCCEEDED");
+                assertThat(countReadyHistory(orderId)).isEqualTo(1);
+                assertThat(jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id = ? AND event_type = ?",
+                        Integer.class,
+                        orderId,
+                        PAYMENT_EVENT_TYPE)).isEqualTo(1);
+                assertThat(jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id = ? AND event_type = ?",
+                        Integer.class,
+                        orderId,
+                        DISPATCH_EVENT_TYPE)).isEqualTo(1);
+            }
+        }
+    }
+
     private UUID insertOrder(String status, String paymentStatus, String idempotencyKey) {
         UUID orderId = UUID.randomUUID();
         jdbcTemplate.update(
