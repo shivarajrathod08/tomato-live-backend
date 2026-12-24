@@ -1,7 +1,7 @@
 package com.tomatolive.dispatch;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.fail;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -11,12 +11,13 @@ import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.tomatolive.dispatch.service.DispatchService;
 import com.tomatolive.shared.messaging.RedisStreamConstants;
 import com.tomatolive.shared.messaging.StreamEventMessage;
 import com.tomatolive.shared.messaging.StreamEventRecord;
 import com.tomatolive.shared.persistence.IdentitySchemaPostgresIT;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
+import com.tomatolive.shared.persistence.OutboxEventRecord;
+import com.tomatolive.shared.persistence.OutboxEventRepository;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
@@ -45,7 +46,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.client.TestRestTemplate;
-import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
@@ -79,7 +79,6 @@ import org.springframework.test.context.DynamicPropertySource;
 class DispatchOfferPostgresIT {
 
     static final String TEST_JWT_SECRET = "test-only-jwt-secret-value-at-least-32-bytes";
-    private static final String DISPATCH_SERVICE_CLASS = "com.tomatolive.dispatch.service.DispatchService";
     private static final Instant BASE_INSTANT = Instant.parse("2026-12-24T15:00:00Z");
     private static final double RESTAURANT_LAT = 17.400;
     private static final double RESTAURANT_LNG = 78.500;
@@ -131,7 +130,10 @@ class DispatchOfferPostgresIT {
     }
 
     @Autowired
-    private ApplicationContext applicationContext;
+    private DispatchService dispatchService;
+
+    @Autowired
+    private OutboxEventRepository outboxEventRepository;
 
     @Autowired
     private TestRestTemplate restTemplate;
@@ -210,10 +212,10 @@ class DispatchOfferPostgresIT {
         assertThat(readyResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(countOffersForOrder(orderId)).isZero();
 
-        invokeHandleStreamEvent(streamRecord(orderId, "ORDER_PAYMENT_SUCCEEDED"));
+        dispatchService.handleStreamEvent(streamRecord(orderId, "ORDER_PAYMENT_SUCCEEDED"));
         assertThat(countOffersForOrder(orderId)).isZero();
 
-        invokeHandleStreamEvent(streamRecord(orderId, "ORDER_READY_FOR_DISPATCH"));
+        dispatchService.handleStreamEvent(streamRecord(orderId, "ORDER_READY_FOR_DISPATCH"));
 
         Map<String, Object> offer = jdbcTemplate.queryForMap(
                 "SELECT rider_id, status, distance_meters, created_at, expires_at FROM dispatch_offers WHERE order_id = ?",
@@ -267,7 +269,7 @@ class DispatchOfferPostgresIT {
     void acceptsValidOfferAtomicallyAndMovesReservationToActiveAssignment() throws Exception {
         UUID orderId = insertOrder("READY", "SUCCEEDED");
         RiderFixture rider = seedRiderFixture("accept-ok@example.com", 2, 17.402, 78.500, BASE_INSTANT);
-        assertThat(invokeDispatchOrder(orderId)).isTrue();
+        assertThat(dispatchService.dispatchOrder(orderId)).isTrue();
         UUID offerId = singleOfferIdForOrder(orderId);
         assertThat(riderReservedOffers(rider.riderId())).isEqualTo(1);
         assertThat(riderActiveAssignments(rider.riderId())).isZero();
@@ -300,7 +302,7 @@ class DispatchOfferPostgresIT {
     void rejectsAcceptAfterThirtySecondExpiryEvenBeforeExpiryWorkerRuns() throws Exception {
         UUID orderId = insertOrder("READY", "SUCCEEDED");
         RiderFixture rider = seedRiderFixture("accept-expired@example.com", 2, 17.402, 78.500, BASE_INSTANT);
-        assertThat(invokeDispatchOrder(orderId)).isTrue();
+        assertThat(dispatchService.dispatchOrder(orderId)).isTrue();
         UUID offerId = singleOfferIdForOrder(orderId);
 
         clock.setInstant(BASE_INSTANT.plus(OFFER_TTL));
@@ -318,7 +320,7 @@ class DispatchOfferPostgresIT {
         UUID orderId = insertOrder("READY", "SUCCEEDED");
         RiderFixture riderA = seedRiderFixture("own-a@example.com", 2, 17.402, 78.500, BASE_INSTANT);
         RiderFixture riderB = seedRiderFixture("own-b@example.com", 2, 17.403, 78.500, BASE_INSTANT);
-        assertThat(invokeDispatchOrder(orderId)).isTrue();
+        assertThat(dispatchService.dispatchOrder(orderId)).isTrue();
         UUID offerId = singleOfferIdForOrder(orderId);
 
         String tokenA = signJwt(riderA.userId(), "RIDER");
@@ -358,7 +360,7 @@ class DispatchOfferPostgresIT {
         UUID orderId = insertOrder("READY", "SUCCEEDED");
         UUID riderA = seedRider("exp-a@example.com", "Exp A", true, 0, 0, 2, 17.402, 78.500, BASE_INSTANT);
         UUID riderB = seedRider("exp-b@example.com", "Exp B", true, 0, 0, 2, 17.405, 78.500, BASE_INSTANT);
-        assertThat(invokeDispatchOrder(orderId)).isTrue();
+        assertThat(dispatchService.dispatchOrder(orderId)).isTrue();
         UUID offerA = singleOfferIdForOrder(orderId);
         assertThat(offerRiderId(offerA)).isEqualTo(riderA);
         assertThat(riderReservedOffers(riderA)).isEqualTo(1);
@@ -370,7 +372,7 @@ class DispatchOfferPostgresIT {
                 riderA,
                 riderB);
 
-        int expiredCount = invokeExpirePendingOffers();
+        int expiredCount = dispatchService.expirePendingOffers();
         assertThat(expiredCount).isEqualTo(1);
         assertThat(offerStatus(offerA)).isEqualTo("EXPIRED");
         assertThat(riderReservedOffers(riderA)).isZero();
@@ -388,11 +390,11 @@ class DispatchOfferPostgresIT {
         UUID orderId = insertOrder("READY", "SUCCEEDED");
         UUID riderA = seedRider("rej-a@example.com", "Rej A", true, 0, 0, 2, 17.402, 78.500, BASE_INSTANT);
         UUID riderB = seedRider("rej-b@example.com", "Rej B", true, 0, 0, 2, 17.405, 78.500, BASE_INSTANT);
-        assertThat(invokeDispatchOrder(orderId)).isTrue();
+        assertThat(dispatchService.dispatchOrder(orderId)).isTrue();
         UUID offerA = singleOfferIdForOrder(orderId);
         assertThat(offerRiderId(offerA)).isEqualTo(riderA);
 
-        invokeRejectOffer(riderA, offerA);
+        dispatchService.rejectOffer(riderA, offerA);
 
         assertThat(offerStatus(offerA)).isEqualTo("REJECTED");
         assertThat(riderReservedOffers(riderA)).isZero();
@@ -409,9 +411,9 @@ class DispatchOfferPostgresIT {
         UUID orderId = insertOrder("READY", "SUCCEEDED");
         UUID riderId = seedRider("idem@example.com", "Idem", true, 0, 0, 2, 17.402, 78.500, BASE_INSTANT);
 
-        invokeHandleStreamEvent(streamRecord(orderId, "ORDER_READY_FOR_DISPATCH"));
-        invokeHandleStreamEvent(streamRecord(orderId, "ORDER_READY_FOR_DISPATCH"));
-        assertThat(invokeDispatchOrder(orderId)).isFalse();
+        dispatchService.handleStreamEvent(streamRecord(orderId, "ORDER_READY_FOR_DISPATCH"));
+        dispatchService.handleStreamEvent(streamRecord(orderId, "ORDER_READY_FOR_DISPATCH"));
+        assertThat(dispatchService.dispatchOrder(orderId)).isFalse();
 
         assertThat(countOffersForOrder(orderId)).isEqualTo(1);
         assertThat(riderReservedOffers(riderId)).isEqualTo(1);
@@ -421,7 +423,7 @@ class DispatchOfferPostgresIT {
     void rollsBackOfferAcceptanceWhenAssignmentInsertFails() throws Exception {
         UUID orderId = insertOrder("READY", "SUCCEEDED");
         RiderFixture rider = seedRiderFixture("rollback@example.com", 2, 17.402, 78.500, BASE_INSTANT);
-        assertThat(invokeDispatchOrder(orderId)).isTrue();
+        assertThat(dispatchService.dispatchOrder(orderId)).isTrue();
         UUID offerId = singleOfferIdForOrder(orderId);
 
         String suffix = UUID.randomUUID().toString().replace("-", "");
@@ -458,8 +460,129 @@ class DispatchOfferPostgresIT {
     }
 
     @Test
+    void recoversReassignmentViaOutboxAfterReleaseWhenImmediateDispatchFails() {
+        UUID orderId = insertOrder("READY", "SUCCEEDED");
+        UUID riderA = seedRider("rec-a@example.com", "Rec A", true, 0, 0, 2, 17.402, 78.500, BASE_INSTANT);
+        UUID riderB = seedRider("rec-b@example.com", "Rec B", true, 0, 0, 2, 17.405, 78.500, BASE_INSTANT);
+
+        OffsetDateTime nowUtc = OffsetDateTime.ofInstant(BASE_INSTANT, ZoneOffset.UTC);
+        jdbcTemplate.update(
+                "INSERT INTO outbox_events ("
+                        + "id, aggregate_type, aggregate_id, event_type, payload, status, attempts, "
+                        + "next_attempt_at, created_at, published_at, stream_record_id"
+                        + ") VALUES (?, 'ORDER', ?, 'ORDER_READY_FOR_DISPATCH', "
+                        + "?::jsonb, 'PUBLISHED', 1, ?, ?, ?, '1735052400000-0')",
+                UUID.randomUUID(),
+                orderId,
+                "{\"orderId\":\"" + orderId + "\",\"restaurantId\":\"" + restaurantId + "\"}",
+                nowUtc,
+                nowUtc,
+                nowUtc);
+
+        assertThat(dispatchService.dispatchOrder(orderId)).isTrue();
+        UUID offerA = singleOfferIdForOrder(orderId);
+        assertThat(offerRiderId(offerA)).isEqualTo(riderA);
+
+        clock.setInstant(BASE_INSTANT.plus(OFFER_TTL));
+        jdbcTemplate.update(
+                "UPDATE riders SET location_updated_at = ? WHERE id IN (?, ?)",
+                OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC),
+                riderA,
+                riderB);
+
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String seqName = "tmp_reassign_fail_seq_" + suffix;
+        String fnName = "tmp_reassign_fail_fn_" + suffix;
+        String triggerName = "tmp_reassign_fail_trg_" + suffix;
+        jdbcTemplate.execute("CREATE SEQUENCE " + seqName);
+        jdbcTemplate.execute(
+                "CREATE FUNCTION " + fnName + "() RETURNS trigger AS $$ "
+                        + "BEGIN IF nextval('" + seqName + "') = 1 THEN "
+                        + "RAISE EXCEPTION 'simulated post-release reassignment failure'; "
+                        + "END IF; RETURN NEW; END; $$ LANGUAGE plpgsql");
+        jdbcTemplate.execute(
+                "CREATE TRIGGER " + triggerName + " BEFORE INSERT ON dispatch_offers "
+                        + "FOR EACH ROW EXECUTE FUNCTION " + fnName + "()");
+        try {
+            assertThatThrownBy(() -> dispatchService.expirePendingOffers())
+                    .hasMessageContaining("simulated post-release reassignment failure");
+
+            assertThat(offerStatus(offerA)).isEqualTo("EXPIRED");
+            assertThat(riderReservedOffers(riderA)).isZero();
+            assertThat(countPendingOffersForOrder(orderId)).isZero();
+
+            Map<String, Object> requeuedOutbox = jdbcTemplate.queryForMap(
+                    "SELECT status, attempts, lock_token, published_at, stream_record_id "
+                            + "FROM outbox_events "
+                            + "WHERE aggregate_type = 'ORDER' AND aggregate_id = ? "
+                            + "AND event_type = 'ORDER_READY_FOR_DISPATCH'",
+                    orderId);
+            assertThat(requeuedOutbox.get("status")).isEqualTo("PENDING");
+            assertThat(requeuedOutbox.get("attempts")).isEqualTo(0);
+            assertThat(requeuedOutbox.get("lock_token")).isNull();
+            assertThat(requeuedOutbox.get("published_at")).isNull();
+            assertThat(requeuedOutbox.get("stream_record_id")).isNull();
+
+            List<OutboxEventRecord> claimed = outboxEventRepository.claimPendingBatch(
+                    "recovery-worker", 10, clock.instant(), Duration.ofSeconds(30));
+            assertThat(claimed).hasSize(1);
+            OutboxEventRecord event = claimed.get(0);
+            StreamEventMessage message = new StreamEventMessage(
+                    event.id(),
+                    event.aggregateType(),
+                    event.aggregateId(),
+                    event.eventType(),
+                    event.payloadJson(),
+                    event.createdAt());
+            dispatchService.handleStreamEvent(
+                    new StreamEventRecord("1735052430000-0", RedisStreamConstants.DISPATCH_STREAM_KEY, message));
+
+            Map<String, Object> recoveredOffer = jdbcTemplate.queryForMap(
+                    "SELECT rider_id, status FROM dispatch_offers WHERE order_id = ? AND status = 'PENDING'",
+                    orderId);
+            assertThat(recoveredOffer.get("rider_id")).isEqualTo(riderB);
+            assertThat(riderReservedOffers(riderB)).isEqualTo(1);
+            assertThat(riderReservedOffers(riderA)).isZero();
+            assertNoCapacityOverflow();
+        } finally {
+            jdbcTemplate.execute("DROP TRIGGER IF EXISTS " + triggerName + " ON dispatch_offers");
+            jdbcTemplate.execute("DROP FUNCTION IF EXISTS " + fnName + "()");
+            jdbcTemplate.execute("DROP SEQUENCE IF EXISTS " + seqName);
+        }
+    }
+
+    @Test
+    void expiresPendingOffersInBoundedBatchesUntilBacklogIsDrained() {
+        UUID order1 = insertOrder("READY", "SUCCEEDED");
+        UUID order2 = insertOrder("READY", "SUCCEEDED");
+        UUID order3 = insertOrder("READY", "SUCCEEDED");
+        UUID rider1 = seedRider("batch-1@example.com", "Batch 1", true, 0, 1, 2, 17.402, 78.500, BASE_INSTANT);
+        UUID rider2 = seedRider("batch-2@example.com", "Batch 2", true, 0, 1, 2, 17.403, 78.500, BASE_INSTANT);
+        UUID rider3 = seedRider("batch-3@example.com", "Batch 3", true, 0, 1, 2, 17.404, 78.500, BASE_INSTANT);
+
+        UUID offer1 = insertOffer(order1, rider1, "PENDING", BASE_INSTANT.minusSeconds(60), BASE_INSTANT.minusSeconds(30));
+        UUID offer2 = insertOffer(order2, rider2, "PENDING", BASE_INSTANT.minusSeconds(50), BASE_INSTANT.minusSeconds(20));
+        UUID offer3 = insertOffer(order3, rider3, "PENDING", BASE_INSTANT.minusSeconds(40), BASE_INSTANT.minusSeconds(10));
+
+        jdbcTemplate.update("UPDATE riders SET available = FALSE WHERE id IN (?, ?, ?)", rider1, rider2, rider3);
+
+        assertThat(dispatchService.expirePendingOffers(2)).isEqualTo(2);
+        assertThat(offerStatus(offer1)).isEqualTo("EXPIRED");
+        assertThat(offerStatus(offer2)).isEqualTo("EXPIRED");
+        assertThat(offerStatus(offer3)).isEqualTo("PENDING");
+        assertThat(totalReservedOffers()).isEqualTo(1);
+
+        assertThat(dispatchService.expirePendingOffers(2)).isEqualTo(1);
+        assertThat(offerStatus(offer3)).isEqualTo("EXPIRED");
+        assertThat(totalReservedOffers()).isZero();
+
+        assertThat(dispatchService.expirePendingOffers(2)).isZero();
+        assertThatThrownBy(() -> dispatchService.expirePendingOffers(0))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void preventsDoubleAssignmentUnderConcurrentDispatchAndExpiryRace() throws Exception {
-        Object dispatchService = requireDispatchService();
         UUID orderId = insertOrder("READY", "SUCCEEDED");
         RiderFixture riderA = seedRiderFixture("race-a@example.com", 2, 17.402, 78.500, BASE_INSTANT);
         seedRiderFixture("race-b@example.com", 2, 17.405, 78.500, BASE_INSTANT);
@@ -470,12 +593,12 @@ class DispatchOfferPostgresIT {
             Future<Boolean> first = executor.submit(() -> {
                 dispatchReady.countDown();
                 dispatchStart.await(10, TimeUnit.SECONDS);
-                return invokeDispatchOrder(dispatchService, orderId);
+                return dispatchService.dispatchOrder(orderId);
             });
             Future<Boolean> second = executor.submit(() -> {
                 dispatchReady.countDown();
                 dispatchStart.await(10, TimeUnit.SECONDS);
-                return invokeDispatchOrder(dispatchService, orderId);
+                return dispatchService.dispatchOrder(orderId);
             });
             assertThat(dispatchReady.await(10, TimeUnit.SECONDS)).isTrue();
             dispatchStart.countDown();
@@ -508,7 +631,7 @@ class DispatchOfferPostgresIT {
             Future<Integer> expireCall = executor.submit(() -> {
                 acceptReady.countDown();
                 acceptStart.await(10, TimeUnit.SECONDS);
-                return invokeExpirePendingOffers(dispatchService);
+                return dispatchService.expirePendingOffers();
             });
             assertThat(acceptReady.await(10, TimeUnit.SECONDS)).isTrue();
             acceptStart.countDown();
@@ -523,7 +646,6 @@ class DispatchOfferPostgresIT {
 
     @Test
     void preventsCapacityOverflowUnderConcurrentDispatchAndAcceptance() throws Exception {
-        Object dispatchService = requireDispatchService();
         RiderFixture rider = seedRiderFixture("cap@example.com", 2, 17.402, 78.500, BASE_INSTANT);
         List<UUID> orderIds = List.of(
                 insertOrder("READY", "SUCCEEDED"),
@@ -538,7 +660,7 @@ class DispatchOfferPostgresIT {
                     .map(orderId -> executor.submit(() -> {
                         ready.countDown();
                         start.await(10, TimeUnit.SECONDS);
-                        return invokeDispatchOrder(dispatchService, orderId);
+                        return dispatchService.dispatchOrder(orderId);
                     }))
                     .toList();
             assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
@@ -583,58 +705,6 @@ class DispatchOfferPostgresIT {
         assertThat(riderReservedOffers(rider.riderId())).isZero();
         assertThat(riderActiveAssignments(rider.riderId())).isEqualTo(2);
         assertNoCapacityOverflow();
-    }
-
-    private Object requireDispatchService() {
-        try {
-            Class<?> serviceClass = Class.forName(DISPATCH_SERVICE_CLASS);
-            return applicationContext.getBean(serviceClass);
-        } catch (ClassNotFoundException exception) {
-            fail("DispatchService is not implemented yet.");
-            throw new IllegalStateException(exception);
-        }
-    }
-
-    private boolean invokeDispatchOrder(UUID orderId) {
-        return invokeDispatchOrder(requireDispatchService(), orderId);
-    }
-
-    private boolean invokeDispatchOrder(Object service, UUID orderId) {
-        return (boolean) invokeMethod(service, "dispatchOrder", new Class<?>[]{UUID.class}, orderId);
-    }
-
-    private void invokeHandleStreamEvent(StreamEventRecord record) {
-        Object service = requireDispatchService();
-        invokeMethod(service, "handleStreamEvent", new Class<?>[]{StreamEventRecord.class}, record);
-    }
-
-    private int invokeExpirePendingOffers() {
-        return invokeExpirePendingOffers(requireDispatchService());
-    }
-
-    private int invokeExpirePendingOffers(Object service) {
-        return (int) invokeMethod(service, "expirePendingOffers", new Class<?>[]{});
-    }
-
-    private void invokeRejectOffer(UUID riderId, UUID offerId) {
-        Object service = requireDispatchService();
-        invokeMethod(service, "rejectOffer", new Class<?>[]{UUID.class, UUID.class}, riderId, offerId);
-    }
-
-    private Object invokeMethod(Object target, String name, Class<?>[] parameterTypes, Object... args) {
-        try {
-            Method method = target.getClass().getMethod(name, parameterTypes);
-            return method.invoke(target, args);
-        } catch (NoSuchMethodException | IllegalAccessException exception) {
-            fail("Expected public method DispatchService." + name + " is missing.");
-            throw new IllegalStateException(exception);
-        } catch (InvocationTargetException exception) {
-            Throwable cause = exception.getCause();
-            if (cause instanceof RuntimeException runtimeException) {
-                throw runtimeException;
-            }
-            throw new IllegalStateException(cause);
-        }
     }
 
     private StreamEventRecord streamRecord(UUID orderId, String eventType) {

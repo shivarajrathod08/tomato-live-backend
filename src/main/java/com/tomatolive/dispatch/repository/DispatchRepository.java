@@ -227,17 +227,46 @@ public class DispatchRepository {
         return updated == 1;
     }
 
-    public List<ExpiredOfferCandidate> findExpiredPendingOffers(OffsetDateTime now) {
+    public void requeueDispatchOutbox(UUID orderId, OffsetDateTime now) {
+        jdbcTemplate.update(
+                "INSERT INTO outbox_events ("
+                        + "id, aggregate_type, aggregate_id, event_type, payload, status, attempts, "
+                        + "next_attempt_at, created_at"
+                        + ") "
+                        + "SELECT ?, 'ORDER', o.id, 'ORDER_READY_FOR_DISPATCH', "
+                        + "jsonb_build_object('orderId', o.id::text, 'restaurantId', o.restaurant_id::text), "
+                        + "'PENDING', 0, ?, ? "
+                        + "FROM orders o "
+                        + "WHERE o.id = ? AND o.status = 'READY' AND o.payment_status = 'SUCCEEDED' "
+                        + "ON CONFLICT (aggregate_type, aggregate_id, event_type) DO UPDATE "
+                        + "SET status = 'PENDING', "
+                        + "attempts = 0, "
+                        + "next_attempt_at = EXCLUDED.next_attempt_at, "
+                        + "locked_at = NULL, "
+                        + "locked_by = NULL, "
+                        + "lock_token = NULL, "
+                        + "published_at = NULL, "
+                        + "stream_record_id = NULL, "
+                        + "last_error = NULL",
+                UUID.randomUUID(),
+                now,
+                now,
+                orderId);
+    }
+
+    public List<ExpiredOfferCandidate> findExpiredPendingOffers(OffsetDateTime now, int limit) {
         return jdbcTemplate.query(
                 "SELECT id, order_id, rider_id "
                         + "FROM dispatch_offers "
                         + "WHERE status = 'PENDING' AND expires_at <= ? "
-                        + "ORDER BY expires_at ASC, id ASC",
+                        + "ORDER BY expires_at ASC, id ASC "
+                        + "LIMIT ?",
                 (rs, rowNum) -> new ExpiredOfferCandidate(
                         rs.getObject("id", UUID.class),
                         rs.getObject("order_id", UUID.class),
                         rs.getObject("rider_id", UUID.class)),
-                now);
+                now,
+                limit);
     }
 
     public void insertActiveAssignment(

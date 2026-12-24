@@ -40,6 +40,7 @@ public class DispatchService {
     private static final String OFFER_REJECTED = "REJECTED";
     private static final String OFFER_EXPIRED = "EXPIRED";
     private static final Duration OFFER_TTL = Duration.ofSeconds(30);
+    public static final int DEFAULT_EXPIRY_BATCH_SIZE = 100;
 
     private final DispatchRepository dispatchRepository;
     private final RiderRepository riderRepository;
@@ -189,14 +190,16 @@ public class DispatchService {
             }
 
             Instant now = clock.instant();
+            OffsetDateTime nowUtc = DispatchRepository.toUtc(now);
             String targetStatus = offer.expiresAt().isAfter(now) ? OFFER_REJECTED : OFFER_EXPIRED;
             dispatchRepository.lockRiderRow(riderId);
-            if (!dispatchRepository.markOfferReleased(offerId, riderId, targetStatus, DispatchRepository.toUtc(now))) {
+            if (!dispatchRepository.markOfferReleased(offerId, riderId, targetStatus, nowUtc)) {
                 return false;
             }
             if (!dispatchRepository.decrementReservedOffers(riderId)) {
                 throw new IllegalStateException("Failed to release rider offer reservation.");
             }
+            dispatchRepository.requeueDispatchOutbox(orderId, nowUtc);
             return true;
         });
 
@@ -206,8 +209,15 @@ public class DispatchService {
     }
 
     public int expirePendingOffers() {
+        return expirePendingOffers(DEFAULT_EXPIRY_BATCH_SIZE);
+    }
+
+    public int expirePendingOffers(int batchSize) {
+        if (batchSize <= 0) {
+            throw new IllegalArgumentException("batchSize must be positive.");
+        }
         OffsetDateTime scanTime = DispatchRepository.toUtc(clock.instant());
-        List<ExpiredOfferCandidate> candidates = dispatchRepository.findExpiredPendingOffers(scanTime);
+        List<ExpiredOfferCandidate> candidates = dispatchRepository.findExpiredPendingOffers(scanTime, batchSize);
         int expiredCount = 0;
 
         for (ExpiredOfferCandidate candidate : candidates) {
@@ -219,18 +229,19 @@ public class DispatchService {
                 }
                 OfferSnapshot offer = offerOpt.get();
                 Instant now = clock.instant();
+                OffsetDateTime nowUtc = DispatchRepository.toUtc(now);
                 if (!OFFER_PENDING.equals(offer.status()) || offer.expiresAt().isAfter(now)) {
                     return false;
                 }
 
                 dispatchRepository.lockRiderRow(offer.riderId());
-                if (!dispatchRepository.markExpiredOffer(
-                        offer.id(), offer.riderId(), DispatchRepository.toUtc(now))) {
+                if (!dispatchRepository.markExpiredOffer(offer.id(), offer.riderId(), nowUtc)) {
                     return false;
                 }
                 if (!dispatchRepository.decrementReservedOffers(offer.riderId())) {
                     throw new IllegalStateException("Failed to release expired offer reservation.");
                 }
+                dispatchRepository.requeueDispatchOutbox(candidate.orderId(), nowUtc);
                 return true;
             });
 
