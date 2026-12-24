@@ -82,4 +82,24 @@ public class OrderRepository {
                 changedByUserId,
                 occurredAt);
     }
+
+    public Optional<OrderPaymentSnapshot> findForPaymentUpdate(UUID orderId) {
+        List<OrderPaymentSnapshot> rows = jdbcTemplate.query(
+                "SELECT id, total_amount, currency, payment_status FROM orders WHERE id = ? FOR UPDATE",
+                (resultSet, rowNum) -> new OrderPaymentSnapshot(
+                        resultSet.getObject("id", UUID.class),
+                        resultSet.getBigDecimal("total_amount"),
+                        resultSet.getString("currency"),
+                        resultSet.getString("payment_status")),
+                orderId);
+        return rows.stream().findFirst();
+    }
+
+    public int updatePaymentStatus(UUID orderId, String paymentStatus, OffsetDateTime updatedAt) {
+        return jdbcTemplate.update(
+                "UPDATE orders SET payment_status = ?, updated_at = ? WHERE id = ?",
+                paymentStatus,
+                updatedAt,
+                orderId);
+    }
 }

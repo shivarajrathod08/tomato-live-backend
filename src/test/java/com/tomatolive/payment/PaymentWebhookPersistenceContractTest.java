@@ -2,6 +2,7 @@ package com.tomatolive.payment;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -11,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomatolive.payment.service.PaymentWebhookEventParser;
+import com.tomatolive.payment.service.PaymentWebhookProcessingService;
 import com.tomatolive.payment.service.PaymentWebhookSignatureVerifier;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -35,6 +37,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @SpringBootTest(
@@ -83,9 +86,12 @@ class PaymentWebhookPersistenceContractTest {
     @MockitoSpyBean
     private PaymentWebhookEventParser eventParser;
 
+    @MockitoBean
+    private PaymentWebhookProcessingService processingService;
+
     @BeforeEach
     void resetSpies() {
-        clearInvocations(signatureVerifier, eventParser);
+        clearInvocations(signatureVerifier, eventParser, processingService);
     }
 
     @Test
@@ -96,9 +102,10 @@ class PaymentWebhookPersistenceContractTest {
         ResponseEntity<String> response = postWebhook(rawBody, validHeader);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        InOrder order = inOrder(signatureVerifier, eventParser);
+        InOrder order = inOrder(signatureVerifier, eventParser, processingService);
         order.verify(signatureVerifier, times(1)).verify(rawBody, validHeader);
         order.verify(eventParser, times(1)).parse(rawBody);
+        order.verify(processingService, times(1)).process(any(), eq(rawBody));
     }
 
     @Test
@@ -111,6 +118,7 @@ class PaymentWebhookPersistenceContractTest {
         assertStandardError(response, HttpStatus.UNAUTHORIZED, "INVALID_WEBHOOK_SIGNATURE", "Invalid webhook signature.");
         verify(signatureVerifier, times(1)).verify(rawBody, badHeader);
         verify(eventParser, never()).parse(any());
+        verify(processingService, never()).process(any(), any());
     }
 
     @Test
@@ -126,6 +134,7 @@ class PaymentWebhookPersistenceContractTest {
         InOrder order = inOrder(signatureVerifier, eventParser);
         order.verify(signatureVerifier, times(1)).verify(invalidBody, validHeader);
         order.verify(eventParser, times(1)).parse(invalidBody);
+        verify(processingService, never()).process(any(), any());
     }
 
     private ResponseEntity<String> postWebhook(byte[] rawBody, String signatureHeader) {

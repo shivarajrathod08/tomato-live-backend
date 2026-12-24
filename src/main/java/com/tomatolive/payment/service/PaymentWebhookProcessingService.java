@@ -1,0 +1,132 @@
+package com.tomatolive.payment.service;
+
+import com.tomatolive.order.repository.OrderPaymentSnapshot;
+import com.tomatolive.order.repository.OrderRepository;
+import com.tomatolive.payment.dto.VerifiedPaymentEvent;
+import com.tomatolive.payment.repository.PaymentRepository;
+import com.tomatolive.payment.repository.PaymentWebhookEventRepository;
+import com.tomatolive.payment.repository.WebhookEventRecord;
+import com.tomatolive.shared.exception.ApiException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.time.OffsetDateTime;
+import java.util.HexFormat;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class PaymentWebhookProcessingService {
+
+    public static final String PROVIDER_ID = "payment_webhook";
+    private static final String EVENT_SUCCEEDED = "payment.succeeded";
+    private static final String STATUS_SUCCEEDED = "SUCCEEDED";
+    private static final String STATUS_FAILED = "FAILED";
+
+    private final OrderRepository orderRepository;
+    private final PaymentRepository paymentRepository;
+    private final PaymentWebhookEventRepository webhookEventRepository;
+    private final Clock clock;
+
+    public PaymentWebhookProcessingService(
+            OrderRepository orderRepository,
+            PaymentRepository paymentRepository,
+            PaymentWebhookEventRepository webhookEventRepository,
+            Clock clock) {
+        this.orderRepository = orderRepository;
+        this.paymentRepository = paymentRepository;
+        this.webhookEventRepository = webhookEventRepository;
+        this.clock = clock;
+    }
+
+    @Transactional
+    public void process(VerifiedPaymentEvent event, byte[] rawBody) {
+        String payloadSha256 = sha256Hex(rawBody);
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        UUID webhookEventId = UUID.randomUUID();
+
+        boolean inserted = webhookEventRepository.insertReceivedIfAbsent(
+                webhookEventId,
+                PROVIDER_ID,
+                event.eventId(),
+                event.eventType(),
+                event.amount(),
+                payloadSha256,
+                now);
+        if (!inserted) {
+            handleDuplicateEvent(event.eventId(), payloadSha256);
+            return;
+        }
+
+        OrderPaymentSnapshot order = orderRepository.findForPaymentUpdate(event.orderId())
+                .orElseThrow(() -> new ApiException(
+                        HttpStatus.NOT_FOUND,
+                        "ORDER_NOT_FOUND",
+                        "Order not found."));
+
+        if (event.amount().compareTo(order.totalAmount()) != 0) {
+            throw conflict("PAYMENT_AMOUNT_MISMATCH", "Payment amount does not match order total.");
+        }
+        if (!event.currency().equals(order.currency())) {
+            throw conflict("PAYMENT_CURRENCY_MISMATCH", "Payment currency does not match order currency.");
+        }
+        if (STATUS_SUCCEEDED.equals(order.paymentStatus())) {
+            throw conflict("PAYMENT_STATE_CONFLICT", "Order payment has already succeeded.");
+        }
+
+        String targetStatus = EVENT_SUCCEEDED.equals(event.eventType()) ? STATUS_SUCCEEDED : STATUS_FAILED;
+        boolean paymentInserted = paymentRepository.insertIfNoConflict(
+                UUID.randomUUID(),
+                order.id(),
+                PROVIDER_ID,
+                event.providerReference(),
+                event.amount(),
+                event.currency(),
+                targetStatus,
+                now);
+        if (!paymentInserted) {
+            throw conflict("PAYMENT_CONFLICT", "Payment could not be applied to the order.");
+        }
+
+        int updatedOrders = orderRepository.updatePaymentStatus(order.id(), targetStatus, now);
+        if (updatedOrders != 1) {
+            throw new IllegalStateException("Expected to update exactly one order payment status.");
+        }
+
+        int updatedEvents = webhookEventRepository.markProcessed(webhookEventId, order.id(), now);
+        if (updatedEvents != 1) {
+            throw new IllegalStateException("Expected to mark exactly one webhook event processed.");
+        }
+    }
+
+    private void handleDuplicateEvent(String eventId, String payloadSha256) {
+        WebhookEventRecord existing = webhookEventRepository
+                .findByProviderAndEventId(PROVIDER_ID, eventId)
+                .orElseThrow(() -> new IllegalStateException("Concurrent webhook event record not found."));
+        if (!existing.payloadSha256().equals(payloadSha256)) {
+            throw conflict(
+                    "WEBHOOK_EVENT_CONFLICT",
+                    "Webhook event ID was already used with a different payload.");
+        }
+        if (!"PROCESSED".equals(existing.outcome())) {
+            throw conflict(
+                    "WEBHOOK_EVENT_CONFLICT",
+                    "Webhook event was not processed consistently.");
+        }
+    }
+
+    private ApiException conflict(String code, String message) {
+        return new ApiException(HttpStatus.CONFLICT, code, message);
+    }
+
+    private String sha256Hex(byte[] rawBody) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(rawBody));
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 algorithm is unavailable.");
+        }
+    }
+}

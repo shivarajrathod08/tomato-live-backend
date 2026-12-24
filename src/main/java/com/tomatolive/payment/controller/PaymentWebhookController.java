@@ -1,12 +1,12 @@
 package com.tomatolive.payment.controller;
 
+import com.tomatolive.payment.dto.VerifiedPaymentEvent;
 import com.tomatolive.payment.service.PaymentWebhookEventParser;
+import com.tomatolive.payment.service.PaymentWebhookProcessingService;
 import com.tomatolive.payment.service.PaymentWebhookSignatureVerifier;
-import com.tomatolive.shared.exception.ApiException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Collections;
 import java.util.List;
-import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -20,12 +20,15 @@ public class PaymentWebhookController {
 
     private final PaymentWebhookSignatureVerifier signatureVerifier;
     private final PaymentWebhookEventParser eventParser;
+    private final PaymentWebhookProcessingService processingService;
 
     public PaymentWebhookController(
             PaymentWebhookSignatureVerifier signatureVerifier,
-            PaymentWebhookEventParser eventParser) {
+            PaymentWebhookEventParser eventParser,
+            PaymentWebhookProcessingService processingService) {
         this.signatureVerifier = signatureVerifier;
         this.eventParser = eventParser;
+        this.processingService = processingService;
     }
 
     @PostMapping("/webhook")
@@ -34,11 +37,8 @@ public class PaymentWebhookController {
             HttpServletRequest request) {
         byte[] payload = rawBody == null ? new byte[0] : rawBody;
         signatureVerifier.verify(payload, extractSingleSignatureHeader(request));
-        eventParser.parse(payload);
-        throw new ApiException(
-                HttpStatus.NOT_IMPLEMENTED,
-                "WEBHOOK_PROCESSING_NOT_IMPLEMENTED",
-                "Webhook processing is not implemented yet.");
+        VerifiedPaymentEvent event = eventParser.parse(payload);
+        processingService.process(event, payload);
     }
 
     private String extractSingleSignatureHeader(HttpServletRequest request) {

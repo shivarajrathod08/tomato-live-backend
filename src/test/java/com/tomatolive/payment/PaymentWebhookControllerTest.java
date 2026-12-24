@@ -4,11 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tomatolive.payment.service.PaymentWebhookProcessingService;
 import com.tomatolive.payment.service.PaymentWebhookSignatureVerifier;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -33,6 +35,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @SpringBootTest(
@@ -75,9 +78,12 @@ class PaymentWebhookControllerTest {
     @MockitoSpyBean
     private PaymentWebhookSignatureVerifier signatureVerifier;
 
+    @MockitoBean
+    private PaymentWebhookProcessingService processingService;
+
     @BeforeEach
     void resetSpy() {
-        clearInvocations(signatureVerifier);
+        clearInvocations(signatureVerifier, processingService);
     }
 
     @Test
@@ -143,9 +149,10 @@ class PaymentWebhookControllerTest {
 
         ResponseEntity<String> response = postWebhook(rawBody, header);
 
-        assertNotImplementedBoundary(response);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         ArgumentCaptor<byte[]> bodyCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(signatureVerifier, times(1)).verify(bodyCaptor.capture(), eq(header));
+        verify(processingService, times(1)).process(any(), eq(rawBody));
         assertThat(bodyCaptor.getValue()).isEqualTo(rawBody);
     }
 
@@ -156,9 +163,10 @@ class PaymentWebhookControllerTest {
 
         ResponseEntity<String> response = postWebhook(rawBody, header);
 
-        assertNotImplementedBoundary(response);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         ArgumentCaptor<byte[]> bodyCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(signatureVerifier, times(1)).verify(bodyCaptor.capture(), eq(header));
+        verify(processingService, times(1)).process(any(), eq(rawBody));
         assertThat(bodyCaptor.getValue()).isEqualTo(rawBody);
     }
 
@@ -169,9 +177,10 @@ class PaymentWebhookControllerTest {
 
         ResponseEntity<String> response = postWebhook(rawBody, header);
 
-        assertNotImplementedBoundary(response);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         ArgumentCaptor<byte[]> bodyCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(signatureVerifier, times(1)).verify(bodyCaptor.capture(), eq(header));
+        verify(processingService, times(1)).process(any(), eq(rawBody));
         assertThat(bodyCaptor.getValue()).isEqualTo(rawBody);
     }
 
@@ -186,15 +195,17 @@ class PaymentWebhookControllerTest {
         assertInvalidSignatureResponse(invalidResponse, badSig);
         ArgumentCaptor<byte[]> firstCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(signatureVerifier, times(1)).verify(firstCaptor.capture(), eq(badHeader));
+        verify(processingService, never()).process(any(), any());
         assertThat(firstCaptor.getValue()).isEqualTo(malformedBody);
 
-        clearInvocations(signatureVerifier);
+        clearInvocations(signatureVerifier, processingService);
         String validHeader = validSignatureHeader(malformedBody);
 
         ResponseEntity<String> validResponse = postWebhook(malformedBody, validHeader);
         assertInvalidEventResponse(validResponse);
         ArgumentCaptor<byte[]> secondCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(signatureVerifier, times(1)).verify(secondCaptor.capture(), eq(validHeader));
+        verify(processingService, never()).process(any(), any());
         assertThat(secondCaptor.getValue()).isEqualTo(malformedBody);
     }
 
@@ -309,23 +320,6 @@ class PaymentWebhookControllerTest {
         assertThat(json.get("error").asText()).isEqualTo("BAD_REQUEST");
         assertThat(json.get("code").asText()).isEqualTo("INVALID_WEBHOOK_EVENT");
         assertThat(json.get("message").asText()).isEqualTo("Invalid webhook event payload.");
-        assertThat(json.get("path").asText()).isEqualTo(WEBHOOK_PATH);
-        assertThat(json.get("details").isEmpty()).isTrue();
-    }
-
-    private void assertNotImplementedBoundary(ResponseEntity<String> response) throws Exception {
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_IMPLEMENTED);
-        assertThat(response.getHeaders().getContentType()).isNotNull();
-        assertThat(response.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON)).isTrue();
-        String body = response.getBody();
-        assertThat(body)
-                .isNotNull()
-                .doesNotContain(TEST_WEBHOOK_SECRET);
-        JsonNode json = objectMapper.readTree(body);
-        assertThat(json.get("status").asInt()).isEqualTo(501);
-        assertThat(json.get("error").asText()).isEqualTo("NOT_IMPLEMENTED");
-        assertThat(json.get("code").asText()).isEqualTo("WEBHOOK_PROCESSING_NOT_IMPLEMENTED");
-        assertThat(json.get("message").asText()).isEqualTo("Webhook processing is not implemented yet.");
         assertThat(json.get("path").asText()).isEqualTo(WEBHOOK_PATH);
         assertThat(json.get("details").isEmpty()).isTrue();
     }

@@ -173,6 +173,7 @@ class OrderSchemaPostgresIT {
                     "chk_order_items_unit_price_non_negative",
                     "chk_order_status_history_from_status",
                     "chk_order_status_history_to_status",
+                    "chk_orders_currency_inr",
                     "chk_orders_delivery_latitude",
                     "chk_orders_delivery_longitude",
                     "chk_orders_idempotency_key_not_blank",

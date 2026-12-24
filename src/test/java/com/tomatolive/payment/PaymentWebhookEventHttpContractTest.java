@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomatolive.payment.service.PaymentWebhookEventParser;
+import com.tomatolive.payment.service.PaymentWebhookProcessingService;
 import com.tomatolive.payment.service.PaymentWebhookSignatureVerifier;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -37,6 +38,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @SpringBootTest(
@@ -85,9 +87,12 @@ class PaymentWebhookEventHttpContractTest {
     @MockitoSpyBean
     private PaymentWebhookEventParser eventParser;
 
+    @MockitoBean
+    private PaymentWebhookProcessingService processingService;
+
     @BeforeEach
     void resetSpy() {
-        clearInvocations(signatureVerifier, eventParser);
+        clearInvocations(signatureVerifier, eventParser, processingService);
     }
 
     @Test
@@ -132,24 +137,23 @@ class PaymentWebhookEventHttpContractTest {
     }
 
     @Test
-    void acceptsValidSignedEventAndStopsAtNotImplementedBoundary() throws Exception {
+    void acceptsValidSignedEventAndDelegatesToProcessing() throws Exception {
         byte[] rawBody = VALID_EVENT_JSON.getBytes(StandardCharsets.UTF_8);
         String validHeader = signatureHeader(TEST_WEBHOOK_SECRET, rawBody);
 
         ResponseEntity<String> response = postWebhook(rawBody, validHeader);
 
-        assertStandardError(
-                response,
-                HttpStatus.NOT_IMPLEMENTED,
-                "WEBHOOK_PROCESSING_NOT_IMPLEMENTED",
-                "Webhook processing is not implemented yet.");
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         ArgumentCaptor<byte[]> verifiedBodyCaptor = ArgumentCaptor.forClass(byte[].class);
         ArgumentCaptor<byte[]> parsedBodyCaptor = ArgumentCaptor.forClass(byte[].class);
-        InOrder order = inOrder(signatureVerifier, eventParser);
+        ArgumentCaptor<byte[]> processedBodyCaptor = ArgumentCaptor.forClass(byte[].class);
+        InOrder order = inOrder(signatureVerifier, eventParser, processingService);
         order.verify(signatureVerifier, times(1)).verify(verifiedBodyCaptor.capture(), eq(validHeader));
         order.verify(eventParser, times(1)).parse(parsedBodyCaptor.capture());
+        order.verify(processingService, times(1)).process(any(), processedBodyCaptor.capture());
         assertThat(verifiedBodyCaptor.getValue()).isEqualTo(rawBody);
         assertThat(parsedBodyCaptor.getValue()).isEqualTo(rawBody);
+        assertThat(processedBodyCaptor.getValue()).isEqualTo(rawBody);
     }
 
     @Test
