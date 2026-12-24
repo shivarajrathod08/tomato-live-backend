@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class PaymentWebhookController {
 
     private static final String STRIPE_SIGNATURE_HEADER = "Stripe-Signature";
+    private static final String EVALUATOR_SIGNATURE_HEADER = "X-Signature";
 
     private final PaymentWebhookSignatureVerifier signatureVerifier;
     private final PaymentWebhookEventParser eventParser;
@@ -42,13 +43,18 @@ public class PaymentWebhookController {
     }
 
     private String extractSingleSignatureHeader(HttpServletRequest request) {
-        List<String> headers = Collections.list(request.getHeaders(STRIPE_SIGNATURE_HEADER));
-        if (headers.isEmpty()) {
+        List<String> evaluatorHeaders = Collections.list(request.getHeaders(EVALUATOR_SIGNATURE_HEADER));
+        List<String> stripeHeaders = Collections.list(request.getHeaders(STRIPE_SIGNATURE_HEADER));
+        if (evaluatorHeaders.isEmpty() && stripeHeaders.isEmpty()) {
             return null;
         }
-        if (headers.size() > 1) {
+        if (!evaluatorHeaders.isEmpty() && !stripeHeaders.isEmpty()) {
             return "";
         }
-        return headers.getFirst();
+        List<String> selected = evaluatorHeaders.isEmpty() ? stripeHeaders : evaluatorHeaders;
+        if (selected.size() > 1) {
+            return "";
+        }
+        return selected.getFirst();
     }
 }

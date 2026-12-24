@@ -27,6 +27,7 @@ public class PaymentWebhookEventParser {
     private static final int MAX_AMOUNT_SCALE = 2;
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("9999999999.99");
     private static final int CURRENCY_LENGTH = 3;
+    private static final String DEFAULT_EVALUATOR_CURRENCY = "INR";
     private static final Set<String> SUPPORTED_EVENT_TYPES = Set.of("payment.succeeded", "payment.failed");
 
     private final JsonFactory jsonFactory;
@@ -54,6 +55,15 @@ public class PaymentWebhookEventParser {
         String rawAmount = null;
         String currency = null;
 
+        String evaluatorId = null;
+        String evaluatorType = null;
+        String dataOrderId = null;
+        String dataAmount = null;
+        String dataCurrency = null;
+        boolean hasDataCurrency = false;
+        String dataProviderReference = null;
+        boolean hasDataObject = false;
+
         try (JsonParser parser = jsonFactory.createParser(rawBody)) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
                 throw invalidEvent();
@@ -75,6 +85,34 @@ public class PaymentWebhookEventParser {
                     case "providerReference" -> providerReference = requireStringToken(parser, valueToken);
                     case "amount" -> rawAmount = requireNumberToken(parser, valueToken);
                     case "currency" -> currency = requireStringToken(parser, valueToken);
+                    case "id" -> evaluatorId = requireStringToken(parser, valueToken);
+                    case "type" -> evaluatorType = requireStringToken(parser, valueToken);
+                    case "data" -> {
+                        if (valueToken != JsonToken.START_OBJECT) {
+                            throw invalidEvent();
+                        }
+                        hasDataObject = true;
+                        while (parser.nextToken() != JsonToken.END_OBJECT) {
+                            if (parser.currentToken() != JsonToken.FIELD_NAME) {
+                                throw invalidEvent();
+                            }
+                            String dataField = parser.currentName();
+                            JsonToken dataToken = parser.nextToken();
+                            if (dataToken == null) {
+                                throw invalidEvent();
+                            }
+                            switch (dataField) {
+                                case "order_id" -> dataOrderId = requireStringToken(parser, dataToken);
+                                case "amount" -> dataAmount = requireNumberToken(parser, dataToken);
+                                case "currency" -> {
+                                    hasDataCurrency = true;
+                                    dataCurrency = requireStringToken(parser, dataToken);
+                                }
+                                case "provider_reference" -> dataProviderReference = requireStringToken(parser, dataToken);
+                                default -> parser.skipChildren();
+                            }
+                        }
+                    }
                     default -> parser.skipChildren();
                 }
             }
@@ -84,6 +122,37 @@ public class PaymentWebhookEventParser {
             }
         } catch (IOException exception) {
             throw invalidEvent();
+        }
+
+        boolean hasEvaluatorFields = evaluatorId != null || evaluatorType != null || hasDataObject;
+        boolean hasLegacyFields = eventId != null
+                || eventType != null
+                || rawOrderId != null
+                || providerReference != null
+                || rawAmount != null
+                || currency != null;
+        if (hasEvaluatorFields && hasLegacyFields) {
+            throw invalidEvent();
+        }
+
+        if (hasEvaluatorFields) {
+            if (!hasDataObject) {
+                throw invalidEvent();
+            }
+            String validatedEventId = validateIdentifier(evaluatorId);
+            String resolvedProviderRef = dataProviderReference == null
+                    ? validatedEventId
+                    : validateIdentifier(dataProviderReference);
+            String resolvedCurrency = hasDataCurrency
+                    ? validateCurrency(dataCurrency)
+                    : DEFAULT_EVALUATOR_CURRENCY;
+            return new VerifiedPaymentEvent(
+                    validatedEventId,
+                    validateEventType(evaluatorType),
+                    validateOrderId(dataOrderId),
+                    resolvedProviderRef,
+                    validateAmount(dataAmount),
+                    resolvedCurrency);
         }
 
         return new VerifiedPaymentEvent(
