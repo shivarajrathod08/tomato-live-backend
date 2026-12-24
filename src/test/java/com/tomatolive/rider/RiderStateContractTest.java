@@ -128,13 +128,70 @@ class RiderStateContractTest {
         assertError(response, HttpStatus.BAD_REQUEST, "VALIDATION_ERROR");
     }
 
+    @Test
+    void rejectsUnauthenticatedRequestForEvaluatorLocationEndpoint() throws Exception {
+        ResponseEntity<String> response = postJson(
+                "/api/riders/" + UUID.randomUUID() + "/location",
+                "{\"lat\":17.385,\"lng\":78.486}",
+                null);
+
+        assertError(response, HttpStatus.UNAUTHORIZED, "UNAUTHORIZED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CUSTOMER", "RESTAURANT", "ADMIN"})
+    void rejectsNonRiderRolesForEvaluatorLocationEndpoint(String role) throws Exception {
+        String token = signJwt(UUID.randomUUID(), role);
+
+        ResponseEntity<String> response = postJson(
+                "/api/riders/" + UUID.randomUUID() + "/location",
+                "{\"lat\":17.385,\"lng\":78.486}",
+                token);
+
+        assertError(response, HttpStatus.FORBIDDEN, "FORBIDDEN");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{}",
+            "{\"lat\":null,\"lng\":78.486}",
+            "{\"lat\":17.385,\"lng\":null}",
+            "{\"latitude\":17.385,\"longitude\":78.486}",
+            "{\"lat\":-90.01,\"lng\":78.486}",
+            "{\"lat\":90.01,\"lng\":78.486}",
+            "{\"lat\":17.385,\"lng\":-180.01}",
+            "{\"lat\":17.385,\"lng\":180.01}",
+            "{\"lat\":\"NaN\",\"lng\":78.486}",
+            "{\"lat\":\"Infinity\",\"lng\":78.486}",
+            "{\"lat\":17.385,\"lng\":\"-Infinity\"}",
+            "{not-json"
+    })
+    void rejectsInvalidEvaluatorLocationPayloadWithValidationError(String body) throws Exception {
+        String token = signJwt(UUID.randomUUID(), "RIDER");
+
+        ResponseEntity<String> response = postJson(
+                "/api/riders/" + UUID.randomUUID() + "/location",
+                body,
+                token);
+
+        assertError(response, HttpStatus.BAD_REQUEST, "VALIDATION_ERROR");
+    }
+
     private ResponseEntity<String> putJson(String path, String body, String bearerToken) {
+        return sendJson(HttpMethod.PUT, path, body, bearerToken);
+    }
+
+    private ResponseEntity<String> postJson(String path, String body, String bearerToken) {
+        return sendJson(HttpMethod.POST, path, body, bearerToken);
+    }
+
+    private ResponseEntity<String> sendJson(HttpMethod method, String path, String body, String bearerToken) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         if (bearerToken != null) {
             headers.setBearerAuth(bearerToken);
         }
-        return restTemplate.exchange(path, HttpMethod.PUT, new HttpEntity<>(body, headers), String.class);
+        return restTemplate.exchange(path, method, new HttpEntity<>(body, headers), String.class);
     }
 
     private void assertError(ResponseEntity<String> response, HttpStatus expectedStatus, String expectedCode)

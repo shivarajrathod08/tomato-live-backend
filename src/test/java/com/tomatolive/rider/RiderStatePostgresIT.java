@@ -342,6 +342,105 @@ class RiderStatePostgresIT {
                 riderAId));
     }
 
+    @Test
+    void persistsLocationViaEvaluatorEndpointWithLatLngServerTimestampAndFreshness() throws Exception {
+        String token = signJwt(riderAUserId, "RIDER");
+        String body = """
+                {
+                  "lat": 17.385,
+                  "lng": 78.486,
+                  "timestamp": "2020-01-01T00:00:00Z",
+                  "locationUpdatedAt": "2020-01-01T00:00:00Z",
+                  "available": false
+                }
+                """;
+
+        JsonNode initial = assertOkJson(postJson("/api/riders/" + riderAId + "/location", body, token));
+        assertThat(initial.get("riderId").asText()).isEqualTo(riderAId.toString());
+        assertThat(initial.get("available").asBoolean()).isTrue();
+        assertThat(initial.get("online").asBoolean()).isTrue();
+        assertThat(initial.get("latitude").asDouble()).isEqualTo(17.385);
+        assertThat(initial.get("longitude").asDouble()).isEqualTo(78.486);
+        assertThat(Instant.parse(initial.get("locationUpdatedAt").asText())).isEqualTo(BASE_INSTANT);
+
+        Map<String, Object> riderARow = jdbcTemplate.queryForMap(
+                "SELECT available, active_assignments, reserved_offers, last_latitude, last_longitude, location_updated_at "
+                        + "FROM riders WHERE id = ?",
+                riderAId);
+        assertThat(riderARow.get("available")).isEqualTo(true);
+        assertThat(riderARow.get("active_assignments")).isEqualTo(0);
+        assertThat(riderARow.get("reserved_offers")).isEqualTo(0);
+        assertThat(riderARow.get("last_latitude")).isEqualTo(17.385);
+        assertThat(riderARow.get("last_longitude")).isEqualTo(78.486);
+        assertThat(((java.sql.Timestamp) riderARow.get("location_updated_at")).toInstant()).isEqualTo(BASE_INSTANT);
+
+        clock.setInstant(BASE_INSTANT.plusSeconds(60));
+        JsonNode at60s = assertOkJson(putJson(AVAILABILITY_PATH, "{\"available\":true}", token));
+        assertThat(at60s.get("online").asBoolean()).isTrue();
+
+        clock.setInstant(BASE_INSTANT.plus(Duration.ofSeconds(60).plusMillis(1)));
+        JsonNode past60s = assertOkJson(putJson(AVAILABILITY_PATH, "{\"available\":true}", token));
+        assertThat(past60s.get("online").asBoolean()).isFalse();
+    }
+
+    @Test
+    void rejectsCrossRiderUpdateViaEvaluatorEndpointWithForbidden() throws Exception {
+        String token = signJwt(riderAUserId, "RIDER");
+
+        ResponseEntity<String> response = postJson(
+                "/api/riders/" + riderBId + "/location",
+                "{\"lat\":17.385,\"lng\":78.486}",
+                token);
+
+        assertError(response, HttpStatus.FORBIDDEN, "FORBIDDEN");
+
+        Map<String, Object> riderARow = jdbcTemplate.queryForMap(
+                "SELECT last_latitude, last_longitude, location_updated_at FROM riders WHERE id = ?",
+                riderAId);
+        Map<String, Object> riderBRow = jdbcTemplate.queryForMap(
+                "SELECT available, last_latitude, last_longitude, location_updated_at FROM riders WHERE id = ?",
+                riderBId);
+        assertThat(riderARow.get("last_latitude")).isNull();
+        assertThat(riderARow.get("last_longitude")).isNull();
+        assertThat(riderARow.get("location_updated_at")).isNull();
+        assertThat(riderBRow.get("available")).isEqualTo(false);
+        assertThat(riderBRow.get("last_latitude")).isNull();
+        assertThat(riderBRow.get("last_longitude")).isNull();
+        assertThat(riderBRow.get("location_updated_at")).isNull();
+    }
+
+    @Test
+    void returnsNotFoundForAuthenticatedRiderWithoutProfileOnEvaluatorEndpoint() throws Exception {
+        UUID orphanUserId = UUID.randomUUID();
+        insertUser(orphanUserId, "orphan-eval-rider@example.com", "RIDER");
+        String token = signJwt(orphanUserId, "RIDER");
+
+        ResponseEntity<String> response = postJson(
+                "/api/riders/" + riderAId + "/location",
+                "{\"lat\":17.385,\"lng\":78.486}",
+                token);
+
+        assertError(response, HttpStatus.NOT_FOUND, "RIDER_NOT_FOUND");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT last_latitude FROM riders WHERE id = ?", Double.class, riderAId)).isNull();
+    }
+
+    @Test
+    void rejectsNonRiderRoleOnEvaluatorEndpointWithoutMutatingState() throws Exception {
+        UUID customerUserId = UUID.randomUUID();
+        insertUser(customerUserId, "eval-customer@example.com", "CUSTOMER");
+        String customerToken = signJwt(customerUserId, "CUSTOMER");
+
+        ResponseEntity<String> response = postJson(
+                "/api/riders/" + riderAId + "/location",
+                "{\"lat\":17.385,\"lng\":78.486}",
+                customerToken);
+
+        assertError(response, HttpStatus.FORBIDDEN, "FORBIDDEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT last_latitude FROM riders WHERE id = ?", Double.class, riderAId)).isNull();
+    }
+
     private void assertCheckViolation(Runnable action) {
         assertThatThrownBy(action::run)
                 .isInstanceOf(DataIntegrityViolationException.class)
@@ -371,12 +470,20 @@ class RiderStatePostgresIT {
     }
 
     private ResponseEntity<String> putJson(String path, String body, String bearerToken) {
+        return sendJson(HttpMethod.PUT, path, body, bearerToken);
+    }
+
+    private ResponseEntity<String> postJson(String path, String body, String bearerToken) {
+        return sendJson(HttpMethod.POST, path, body, bearerToken);
+    }
+
+    private ResponseEntity<String> sendJson(HttpMethod method, String path, String body, String bearerToken) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         if (bearerToken != null) {
             headers.setBearerAuth(bearerToken);
         }
-        return restTemplate.exchange(path, HttpMethod.PUT, new HttpEntity<>(body, headers), String.class);
+        return restTemplate.exchange(path, method, new HttpEntity<>(body, headers), String.class);
     }
 
     private JsonNode assertOkJson(ResponseEntity<String> response) throws Exception {
