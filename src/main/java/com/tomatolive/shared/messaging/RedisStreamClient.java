@@ -30,6 +30,7 @@ public class RedisStreamClient {
     private static final Duration MIN_POSITIVE_BLOCK_TIMEOUT = Duration.ofMillis(1);
     private static final Duration MAX_BLOCK_TIMEOUT = Duration.ofMillis(Long.MAX_VALUE);
     private static final int MAX_CAUSE_DEPTH = 16;
+    private static final int MAX_PENDING_SCAN_PAGES = 10;
 
     private final RedisConnectionFactory connectionFactory;
 
@@ -85,43 +86,27 @@ public class RedisStreamClient {
             String consumerName,
             int count,
             Duration blockTimeout) {
-        requireNonBlank(streamKey, "streamKey");
-        requireNonBlank(groupName, "groupName");
-        requireNonBlank(consumerName, "consumerName");
-        if (count <= 0) {
-            throw new IllegalArgumentException("Read count must be positive.");
+        List<ByteRecord> rawRecords = executeReadGroup(streamKey, groupName, consumerName, count, blockTimeout);
+        if (rawRecords == null || rawRecords.isEmpty()) {
+            return List.of();
         }
-        validateTimeoutDuration(blockTimeout, "Block timeout");
-        byte[] keyBytes = encodeUtf8(streamKey);
-        StreamReadOptions options = StreamReadOptions.empty().count(count);
-        if (!blockTimeout.isZero()) {
-            options = options.block(blockTimeout);
+        List<StreamEventRecord> records = new ArrayList<>(rawRecords.size());
+        for (ByteRecord rawRecord : rawRecords) {
+            records.add(decodeRecord(streamKey, rawRecord));
         }
-        StreamOffset<byte[]> offset = StreamOffset.create(keyBytes, ReadOffset.lastConsumed());
-        try (RedisConnection connection = connectionFactory.getConnection()) {
-            List<ByteRecord> rawRecords = readGroupRecords(connection, groupName, consumerName, options, offset);
-            if (rawRecords == null || rawRecords.isEmpty()) {
-                return List.of();
-            }
-            List<StreamEventRecord> records = new ArrayList<>(rawRecords.size());
-            for (ByteRecord rawRecord : rawRecords) {
-                records.add(decodeRecord(streamKey, rawRecord));
-            }
-            return records;
-        } catch (RedisStreamException exception) {
-            throw exception;
-        } catch (RuntimeException exception) {
-            if (isRedisProtocolError(exception, NOGROUP_ERROR)) {
-                throw new RedisStreamException(
-                        "Missing Redis stream or consumer group " + groupName + " for stream " + streamKey + ".");
-            }
-            throw new RedisStreamException(
-                    "Failed to read consumer group " + groupName + " from Redis stream " + streamKey
-                            + " (" + exception.getClass().getSimpleName() + ").");
-        }
+        return records;
     }
 
     public StreamBatch readGroupBatch(
+            String streamKey,
+            String groupName,
+            String consumerName,
+            int count,
+            Duration blockTimeout) {
+        return decodeBatch(streamKey, executeReadGroup(streamKey, groupName, consumerName, count, blockTimeout));
+    }
+
+    private List<ByteRecord> executeReadGroup(
             String streamKey,
             String groupName,
             String consumerName,
@@ -141,8 +126,7 @@ public class RedisStreamClient {
         }
         StreamOffset<byte[]> offset = StreamOffset.create(keyBytes, ReadOffset.lastConsumed());
         try (RedisConnection connection = connectionFactory.getConnection()) {
-            List<ByteRecord> rawRecords = readGroupRecords(connection, groupName, consumerName, options, offset);
-            return decodeBatch(streamKey, rawRecords);
+            return readGroupRecords(connection, groupName, consumerName, options, offset);
         } catch (RuntimeException exception) {
             if (isRedisProtocolError(exception, NOGROUP_ERROR)) {
                 throw new RedisStreamException(
@@ -169,17 +153,7 @@ public class RedisStreamClient {
         }
         byte[] keyBytes = encodeUtf8(streamKey);
         try (RedisConnection connection = connectionFactory.getConnection()) {
-            PendingMessages pending = connection.streamCommands().xPending(
-                    keyBytes, groupName, XPendingOptions.range(Range.unbounded(), (long) count));
-            if (pending == null || pending.isEmpty()) {
-                return new StreamBatch(List.of(), 0);
-            }
-            List<RecordId> eligibleIds = new ArrayList<>();
-            for (PendingMessage message : pending) {
-                if (message.getElapsedTimeSinceLastDelivery().compareTo(minIdleTime) >= 0) {
-                    eligibleIds.add(message.getId());
-                }
-            }
+            List<RecordId> eligibleIds = findEligiblePendingIds(connection, keyBytes, groupName, minIdleTime, count);
             if (eligibleIds.isEmpty()) {
                 return new StreamBatch(List.of(), 0);
             }
@@ -195,6 +169,44 @@ public class RedisStreamClient {
                     "Failed to claim idle pending records for group " + groupName + " on Redis stream " + streamKey
                             + " (" + exception.getClass().getSimpleName() + ").");
         }
+    }
+
+    private List<RecordId> findEligiblePendingIds(
+            RedisConnection connection,
+            byte[] keyBytes,
+            String groupName,
+            Duration minIdleTime,
+            int count) {
+        List<RecordId> eligibleIds = new ArrayList<>(count);
+        Range<String> currentRange = Range.unbounded();
+        String previousLastId = null;
+
+        for (int page = 0; page < MAX_PENDING_SCAN_PAGES && eligibleIds.size() < count; page++) {
+            PendingMessages pending = connection.streamCommands().xPending(
+                    keyBytes, groupName, XPendingOptions.range(currentRange, (long) count));
+            if (pending == null || pending.isEmpty()) {
+                break;
+            }
+            for (PendingMessage message : pending) {
+                Duration elapsed = message.getElapsedTimeSinceLastDelivery();
+                if (elapsed != null && elapsed.compareTo(minIdleTime) >= 0) {
+                    eligibleIds.add(message.getId());
+                    if (eligibleIds.size() == count) {
+                        break;
+                    }
+                }
+            }
+            if (pending.size() < count) {
+                break;
+            }
+            String lastId = pending.get(pending.size() - 1).getIdAsString();
+            if (lastId == null || lastId.isBlank() || lastId.equals(previousLastId)) {
+                break;
+            }
+            previousLastId = lastId;
+            currentRange = Range.from(Range.Bound.exclusive(lastId)).to(Range.Bound.unbounded());
+        }
+        return eligibleIds;
     }
 
     public boolean acknowledge(String streamKey, String groupName, String recordId) {

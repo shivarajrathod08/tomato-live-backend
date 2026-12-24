@@ -20,7 +20,10 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.RedisStreamCommands.XClaimOptions;
+import org.springframework.data.redis.connection.stream.PendingMessages;
 import org.springframework.data.redis.connection.stream.PendingMessagesSummary;
+import org.springframework.data.redis.connection.stream.RecordId;
 import org.springframework.data.redis.connection.stream.StreamRecords;
 
 @Tag("redis")
@@ -173,6 +176,77 @@ class DispatchStreamConsumerIT {
                 deleteStream(factory, streamKey);
             }
         });
+    }
+
+    @Test
+    void reclaimsEligiblePendingMessageBeyondFirstPageAndTransfersOwnership() {
+        withRedisContext((factory, client, consumer) -> {
+            String streamKey = "tomato:dispatch:events:c30:" + UUID.randomUUID();
+            String groupName = "c30-group-" + UUID.randomUUID();
+            try {
+                client.ensureConsumerGroup(streamKey, groupName);
+                client.publish(streamKey, sampleMessage("ORDER_PAYMENT_SUCCEEDED"));
+                client.publish(streamKey, sampleMessage("ORDER_PAYMENT_SUCCEEDED"));
+                StreamEventMessage thirdMessage = sampleMessage("ORDER_READY_FOR_DISPATCH");
+                String thirdId = client.publish(streamKey, thirdMessage);
+
+                List<StreamEventRecord> initialRead = client.readGroup(
+                        streamKey, groupName, "consumer-a", 3, Duration.ZERO);
+                assertThat(initialRead).hasSize(3);
+                agePendingEntry(factory, streamKey, groupName, "consumer-a", thirdId, Duration.ofMinutes(10));
+
+                List<StreamEventRecord> handled = new ArrayList<>();
+                StreamConsumeResult result = consumer.consumeBatch(
+                        streamKey, groupName, "consumer-b", 2,
+                        Duration.ZERO, Duration.ofMinutes(5), record -> {
+                            handled.add(record);
+                            assertThat(pendingOwner(factory, streamKey, groupName, thirdId))
+                                    .isEqualTo("consumer-b");
+                        });
+
+                assertThat(result).isEqualTo(new StreamConsumeResult(1, 0, 0));
+                assertThat(handled).hasSize(1);
+                assertThat(handled.get(0).recordId()).isEqualTo(thirdId);
+                assertThat(handled.get(0).message().eventId()).isEqualTo(thirdMessage.eventId());
+                assertThat(pendingCount(factory, streamKey, groupName)).isEqualTo(2L);
+            } finally {
+                deleteStream(factory, streamKey);
+            }
+        });
+    }
+
+    private void agePendingEntry(
+            RedisConnectionFactory factory,
+            String streamKey,
+            String groupName,
+            String owner,
+            String recordId,
+            Duration idleTime) {
+        try (RedisConnection connection = factory.getConnection()) {
+            connection.streamCommands().xClaimJustId(
+                    streamKey.getBytes(StandardCharsets.UTF_8),
+                    groupName,
+                    owner,
+                    XClaimOptions.minIdle(Duration.ZERO)
+                            .ids(RecordId.of(recordId))
+                            .idle(idleTime));
+        }
+    }
+
+    private String pendingOwner(
+            RedisConnectionFactory factory,
+            String streamKey,
+            String groupName,
+            String recordId) {
+        try (RedisConnection connection = factory.getConnection()) {
+            PendingMessages messages = connection.streamCommands().xPending(
+                    streamKey.getBytes(StandardCharsets.UTF_8),
+                    groupName,
+                    org.springframework.data.domain.Range.closed(recordId, recordId),
+                    1L);
+            assertThat(messages).isNotNull().hasSize(1);
+            return messages.get(0).getConsumerName();
+        }
     }
 
     private StreamEventMessage sampleMessage(String eventType) {
