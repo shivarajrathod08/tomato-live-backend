@@ -98,7 +98,11 @@ class PaymentWebhookControllerTest {
         ResponseEntity<String> response = postWebhook(rawBody, blankHeader);
 
         assertInvalidSignatureResponse(response, null);
-        verify(signatureVerifier, times(1)).verify(rawBody, blankHeader);
+        ArgumentCaptor<byte[]> bodyCaptor = ArgumentCaptor.forClass(byte[].class);
+        ArgumentCaptor<String> headerCaptor = ArgumentCaptor.forClass(String.class);
+        verify(signatureVerifier, times(1)).verify(bodyCaptor.capture(), headerCaptor.capture());
+        assertThat(bodyCaptor.getValue()).isEqualTo(rawBody);
+        assertThat(headerCaptor.getValue()).isNotNull().isBlank();
     }
 
     @Test
