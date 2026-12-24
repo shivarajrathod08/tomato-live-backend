@@ -42,3 +42,20 @@ tomato:
     database: ${REDIS_DATABASE:0}
     timeout-seconds: ${REDIS_TIMEOUT_SECONDS:0}
     password: ${REDIS_PASSWORD:}
+  dispatch:
+    max-radius-meters: ${DISPATCH_MAX_RADIUS_METERS:10000}
+  workers:
+    enabled: ${WORKERS_ENABLED:false}
+    worker-id: ${WORKERS_ID:tomato-worker-1}
+    consumer-group: ${DISPATCH_CONSUMER_GROUP:tomato-dispatch-workers}
+    consumer-name: ${DISPATCH_CONSUMER_NAME:worker-1}
+    outbox-batch-size: ${WORKERS_OUTBOX_BATCH_SIZE:25}
+    outbox-lease-duration: ${WORKERS_OUTBOX_LEASE_DURATION:30s}
+    outbox-retry-delay: ${WORKERS_OUTBOX_RETRY_DELAY:5s}
+    outbox-poll-interval: ${WORKERS_OUTBOX_POLL_INTERVAL:1s}
+    stream-batch-size: ${WORKERS_STREAM_BATCH_SIZE:10}
+    stream-block-timeout: ${WORKERS_STREAM_BLOCK_TIMEOUT:0s}
+    stream-min-idle-time: ${WORKERS_STREAM_MIN_IDLE_TIME:60s}
+    stream-poll-interval: ${WORKERS_STREAM_POLL_INTERVAL:1s}
+    expiry-batch-size: ${WORKERS_EXPIRY_BATCH_SIZE:100}
+    expiry-poll-interval: ${WORKERS_EXPIRY_POLL_INTERVAL:5s}
