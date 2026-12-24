@@ -90,6 +90,8 @@ class PaymentWebhookPersistencePostgresIT {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    private UUID customerId;
+    private UUID restaurantId;
     private UUID orderId;
 
     @BeforeEach
@@ -97,8 +99,8 @@ class PaymentWebhookPersistencePostgresIT {
         cleanTables();
         UUID customerUserId = UUID.randomUUID();
         UUID restaurantUserId = UUID.randomUUID();
-        UUID customerId = UUID.randomUUID();
-        UUID restaurantId = UUID.randomUUID();
+        customerId = UUID.randomUUID();
+        restaurantId = UUID.randomUUID();
         orderId = UUID.randomUUID();
 
         insertUser(customerUserId, "wh-customer@example.com", "CUSTOMER");
@@ -387,6 +389,110 @@ class PaymentWebhookPersistencePostgresIT {
         assertThat(countRows("payment_webhook_events")).isEqualTo(1);
         assertThat(countRows("payments")).isEqualTo(1);
         assertThat(orderPaymentStatus(orderId)).isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    void allowsSucceededPaymentRetryAfterFailedPayment() {
+        byte[] failed = eventJson("evt_retry_fail", "payment.failed", orderId, "pay_retry_fail", "448.25", "INR");
+        byte[] succeeded = eventJson("evt_retry_succ", "payment.succeeded", orderId, "pay_retry_succ", "448.25", "INR");
+
+        assertThat(postSigned(failed, TEST_WEBHOOK_SECRET).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(orderPaymentStatus(orderId)).isEqualTo("FAILED");
+        assertThat(postSigned(succeeded, TEST_WEBHOOK_SECRET).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        assertThat(orderPaymentStatus(orderId)).isEqualTo("SUCCEEDED");
+        assertThat(countRows("payment_webhook_events")).isEqualTo(2);
+        assertThat(countRows("payments")).isEqualTo(2);
+        Integer succeededCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM payments WHERE order_id = ? AND status = 'SUCCEEDED' AND provider_reference = 'pay_retry_succ'",
+                Integer.class,
+                orderId);
+        assertThat(succeededCount).isEqualTo(1);
+    }
+
+    @Test
+    void rejectsProviderReferenceCollisionAcrossDifferentOrders() {
+        UUID secondOrderId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO orders (id, customer_id, restaurant_id, status, payment_status, "
+                        + "total_amount, delivery_latitude, delivery_longitude, "
+                        + "idempotency_key, request_fingerprint) "
+                        + "VALUES (?, ?, ?, 'PLACED', 'PENDING', ?, 17.385, 78.4867, ?, ?)",
+                secondOrderId,
+                customerId,
+                restaurantId,
+                ORDER_TOTAL,
+                "wh-order-idem-2",
+                "wh-order-fp-2");
+
+        byte[] first = eventJson("evt_ref_1", "payment.succeeded", orderId, "pay_shared_ref", "448.25", "INR");
+        byte[] collision = eventJson("evt_ref_2", "payment.succeeded", secondOrderId, "pay_shared_ref", "448.25", "INR");
+
+        assertThat(postSigned(first, TEST_WEBHOOK_SECRET).getStatusCode()).isEqualTo(HttpStatus.OK);
+        ResponseEntity<String> second = postSigned(collision, TEST_WEBHOOK_SECRET);
+
+        assertThat(second.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(second.getBody()).contains("\"code\":\"PAYMENT_CONFLICT\"");
+        assertThat(orderPaymentStatus(orderId)).isEqualTo("SUCCEEDED");
+        assertThat(orderPaymentStatus(secondOrderId)).isEqualTo("PENDING");
+        assertThat(countRows("payments")).isEqualTo(1);
+        assertThat(countRows("payment_webhook_events")).isEqualTo(1);
+    }
+
+    @Test
+    void processesConcurrentDistinctSucceededEventsForSameOrderOnce() throws Exception {
+        byte[] firstEvent = eventJson("evt_race_a", "payment.succeeded", orderId, "pay_race_a", "448.25", "INR");
+        byte[] secondEvent = eventJson("evt_race_b", "payment.succeeded", orderId, "pay_race_b", "448.25", "INR");
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Future<ResponseEntity<String>> futureA = executor.submit(() -> {
+                ready.countDown();
+                start.await(10, TimeUnit.SECONDS);
+                return postSigned(firstEvent, TEST_WEBHOOK_SECRET);
+            });
+            Future<ResponseEntity<String>> futureB = executor.submit(() -> {
+                ready.countDown();
+                start.await(10, TimeUnit.SECONDS);
+                return postSigned(secondEvent, TEST_WEBHOOK_SECRET);
+            });
+
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            List<HttpStatus> statuses = List.of(
+                    HttpStatus.valueOf(futureA.get(30, TimeUnit.SECONDS).getStatusCode().value()),
+                    HttpStatus.valueOf(futureB.get(30, TimeUnit.SECONDS).getStatusCode().value()));
+            assertThat(statuses).containsExactlyInAnyOrder(HttpStatus.OK, HttpStatus.CONFLICT);
+        }
+
+        assertThat(orderPaymentStatus(orderId)).isEqualTo("SUCCEEDED");
+        assertThat(countRows("payment_webhook_events")).isEqualTo(1);
+        assertThat(countRows("payments")).isEqualTo(1);
+    }
+
+    @Test
+    void rollsBackWebhookEventPaymentAndOrderStateWhenWebhookEventUpdateFails() {
+        createFailingTrigger(
+                "payment_webhook_events",
+                "UPDATE",
+                "trg_fail_webhook_update_test",
+                "fn_fail_webhook_update_test");
+        try {
+            byte[] rawBody = eventJson("evt_rb_evt", "payment.succeeded", orderId, "pay_rb_evt", "448.25", "INR");
+
+            ResponseEntity<String> response = postSigned(rawBody, TEST_WEBHOOK_SECRET);
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+            assertThat(response.getBody()).contains("\"code\":\"INTERNAL_ERROR\"");
+        } finally {
+            dropFailingTrigger("payment_webhook_events", "trg_fail_webhook_update_test", "fn_fail_webhook_update_test");
+        }
+
+        assertThat(countRows("payment_webhook_events")).isZero();
+        assertThat(countRows("payments")).isZero();
+        assertThat(orderPaymentStatus(orderId)).isEqualTo("PENDING");
     }
 
     @Test

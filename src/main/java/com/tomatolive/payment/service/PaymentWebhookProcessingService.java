@@ -22,6 +22,7 @@ public class PaymentWebhookProcessingService {
 
     public static final String PROVIDER_ID = "payment_webhook";
     private static final String EVENT_SUCCEEDED = "payment.succeeded";
+    private static final String EVENT_FAILED = "payment.failed";
     private static final String STATUS_SUCCEEDED = "SUCCEEDED";
     private static final String STATUS_FAILED = "FAILED";
 
@@ -43,6 +44,7 @@ public class PaymentWebhookProcessingService {
 
     @Transactional
     public void process(VerifiedPaymentEvent event, byte[] rawBody) {
+        String targetStatus = resolveTargetStatus(event.eventType());
         String payloadSha256 = sha256Hex(rawBody);
         OffsetDateTime now = OffsetDateTime.now(clock);
         UUID webhookEventId = UUID.randomUUID();
@@ -76,7 +78,6 @@ public class PaymentWebhookProcessingService {
             throw conflict("PAYMENT_STATE_CONFLICT", "Order payment has already succeeded.");
         }
 
-        String targetStatus = EVENT_SUCCEEDED.equals(event.eventType()) ? STATUS_SUCCEEDED : STATUS_FAILED;
         boolean paymentInserted = paymentRepository.insertIfNoConflict(
                 UUID.randomUUID(),
                 order.id(),
@@ -115,6 +116,19 @@ public class PaymentWebhookProcessingService {
                     "WEBHOOK_EVENT_CONFLICT",
                     "Webhook event was not processed consistently.");
         }
+    }
+
+    private String resolveTargetStatus(String eventType) {
+        if (EVENT_SUCCEEDED.equals(eventType)) {
+            return STATUS_SUCCEEDED;
+        }
+        if (EVENT_FAILED.equals(eventType)) {
+            return STATUS_FAILED;
+        }
+        throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "INVALID_WEBHOOK_EVENT",
+                "Invalid webhook event payload.");
     }
 
     private ApiException conflict(String code, String message) {
