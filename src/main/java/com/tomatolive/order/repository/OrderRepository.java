@@ -1,5 +1,8 @@
 package com.tomatolive.order.repository;
 
+import com.tomatolive.order.dto.OrderItemResponse;
+import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -142,5 +145,88 @@ public class OrderRepository {
                 toStatus,
                 changedByUserId,
                 occurredAt);
+    }
+
+    public Optional<OrderDetailSnapshot> findById(UUID orderId) {
+        List<OrderDetailSnapshot> rows = jdbcTemplate.query(
+                "SELECT id, customer_id, restaurant_id, status, payment_status, total_amount, "
+                        + "delivery_latitude, delivery_longitude, created_at "
+                        + "FROM orders WHERE id = ?",
+                (resultSet, rowNum) -> new OrderDetailSnapshot(
+                        resultSet.getObject("id", UUID.class),
+                        resultSet.getObject("customer_id", UUID.class),
+                        resultSet.getObject("restaurant_id", UUID.class),
+                        resultSet.getString("status"),
+                        resultSet.getString("payment_status"),
+                        resultSet.getBigDecimal("total_amount"),
+                        resultSet.getDouble("delivery_latitude"),
+                        resultSet.getDouble("delivery_longitude"),
+                        resultSet.getObject("created_at", OffsetDateTime.class).toInstant()),
+                orderId);
+        return rows.stream().findFirst();
+    }
+
+    public List<OrderItemResponse> findItemsByOrderId(UUID orderId) {
+        return jdbcTemplate.query(
+                "SELECT item_name, quantity, unit_price, line_total "
+                        + "FROM order_items WHERE order_id = ? ORDER BY item_name ASC, id ASC",
+                (resultSet, rowNum) -> new OrderItemResponse(
+                        resultSet.getString("item_name"),
+                        resultSet.getInt("quantity"),
+                        resultSet.getBigDecimal("unit_price"),
+                        resultSet.getBigDecimal("line_total")),
+                orderId);
+    }
+
+    public Optional<ActiveAssignmentSnapshot> findActiveRiderAssignmentForUpdate(UUID orderId) {
+        List<ActiveAssignmentSnapshot> rows = jdbcTemplate.query(
+                "SELECT id, rider_id FROM rider_assignments "
+                        + "WHERE order_id = ? AND status = 'ACTIVE' "
+                        + "FOR UPDATE",
+                (resultSet, rowNum) -> new ActiveAssignmentSnapshot(
+                        resultSet.getObject("id", UUID.class),
+                        resultSet.getObject("rider_id", UUID.class)),
+                orderId);
+        return rows.stream().findFirst();
+    }
+
+    public boolean hasRiderAssignmentForOrder(UUID orderId, UUID riderId) {
+        Boolean exists = jdbcTemplate.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM rider_assignments "
+                        + "WHERE order_id = ? AND rider_id = ? AND status IN ('ACTIVE', 'COMPLETED'))",
+                Boolean.class,
+                orderId,
+                riderId);
+        return Boolean.TRUE.equals(exists);
+    }
+
+    public int completeAssignment(UUID assignmentId, OffsetDateTime releasedAt) {
+        return jdbcTemplate.update(
+                "UPDATE rider_assignments SET status = 'COMPLETED', released_at = ? "
+                        + "WHERE id = ? AND status = 'ACTIVE'",
+                releasedAt,
+                assignmentId);
+    }
+
+    public int decrementActiveAssignments(UUID riderId) {
+        return jdbcTemplate.update(
+                "UPDATE riders SET active_assignments = active_assignments - 1 "
+                        + "WHERE id = ? AND active_assignments > 0",
+                riderId);
+    }
+
+    public record OrderDetailSnapshot(
+            UUID id,
+            UUID customerId,
+            UUID restaurantId,
+            String status,
+            String paymentStatus,
+            BigDecimal totalAmount,
+            double deliveryLatitude,
+            double deliveryLongitude,
+            Instant createdAt) {
+    }
+
+    public record ActiveAssignmentSnapshot(UUID id, UUID riderId) {
     }
 }
