@@ -8,5 +8,6 @@ public record SupportAskResponse(
         String answer,
         DelayReason delayReason,
         List<String> evidence,
-        boolean etaAvailable) {
+        boolean etaAvailable,
+        Integer etaMinutes) {
 }

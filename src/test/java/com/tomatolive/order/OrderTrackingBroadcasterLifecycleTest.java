@@ -7,10 +7,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.tomatolive.order.dto.OrderTrackingEvent;
 import com.tomatolive.order.repository.OrderRepository;
+import com.tomatolive.order.repository.OrderRepository.OrderTrackingSnapshot;
+import com.tomatolive.order.service.EtaCalculator;
 import com.tomatolive.order.service.OrderTrackingBroadcaster;
 import com.tomatolive.shared.exception.ApiException;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -26,10 +30,13 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 class OrderTrackingBroadcasterLifecycleTest {
 
+    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-12-25T12:00:00Z"), ZoneOffset.UTC);
+
     @Test
     void implementsSmartLifecycleWithPhaseAfterWebServerGracefulShutdownSoItStopsFirst() {
         OrderRepository orderRepository = mock(OrderRepository.class);
-        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(orderRepository);
+        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(
+                orderRepository, new EtaCalculator(), FIXED_CLOCK);
 
         assertThat(broadcaster).isInstanceOf(DisposableBean.class);
         SmartLifecycle lifecycle = requireSmartLifecycle(broadcaster);
@@ -50,7 +57,8 @@ class OrderTrackingBroadcasterLifecycleTest {
 
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             context.registerBean(OrderRepository.class, () -> orderRepository);
-            context.registerBean(OrderTrackingBroadcaster.class, () -> new OrderTrackingBroadcaster(orderRepository));
+            context.registerBean(OrderTrackingBroadcaster.class,
+                    () -> new OrderTrackingBroadcaster(orderRepository, new EtaCalculator(), FIXED_CLOCK));
             context.registerBean("webServerGracefulShutdownProbe", SmartLifecycle.class,
                     () -> new ShutdownProbe(
                             WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE,
@@ -75,11 +83,14 @@ class OrderTrackingBroadcasterLifecycleTest {
         UUID riderId = UUID.randomUUID();
         OrderRepository orderRepository = mock(OrderRepository.class);
         when(orderRepository.findTrackingSnapshot(orderA))
-                .thenReturn(Optional.of(new OrderTrackingEvent(orderA, "PLACED", null, null, null, null)));
+                .thenReturn(Optional.of(new OrderTrackingSnapshot(
+                        orderA, "PLACED", null, null, null, null, 17.40, 78.50, 17.42, 78.52)));
         when(orderRepository.findTrackingSnapshot(orderB))
-                .thenReturn(Optional.of(new OrderTrackingEvent(orderB, "READY", null, null, null, null)));
+                .thenReturn(Optional.of(new OrderTrackingSnapshot(
+                        orderB, "READY", null, null, null, null, 17.40, 78.50, 17.42, 78.52)));
 
-        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(orderRepository);
+        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(
+                orderRepository, new EtaCalculator(), FIXED_CLOCK);
         SmartLifecycle lifecycle = requireSmartLifecycle(broadcaster);
         lifecycle.start();
 
@@ -107,7 +118,7 @@ class OrderTrackingBroadcasterLifecycleTest {
     void handlesRepeatedStopAndDestroyCallsIdempotently() throws Exception {
         UUID orderId = UUID.randomUUID();
         OrderRepository orderRepository = mockOrderRepository(orderId);
-        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(orderRepository);
+        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(orderRepository, new EtaCalculator(), FIXED_CLOCK);
         SmartLifecycle lifecycle = requireSmartLifecycle(broadcaster);
         lifecycle.start();
 
@@ -127,7 +138,7 @@ class OrderTrackingBroadcasterLifecycleTest {
     void completesRemainingSubscribersWhenOneCompletionCallbackFailsDuringStop() {
         UUID orderId = UUID.randomUUID();
         OrderRepository orderRepository = mockOrderRepository(orderId);
-        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(orderRepository);
+        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(orderRepository, new EtaCalculator(), FIXED_CLOCK);
         SmartLifecycle lifecycle = requireSmartLifecycle(broadcaster);
         lifecycle.start();
 
@@ -153,7 +164,7 @@ class OrderTrackingBroadcasterLifecycleTest {
         UUID orderId = UUID.randomUUID();
         UUID riderId = UUID.randomUUID();
         OrderRepository orderRepository = mockOrderRepository(orderId);
-        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(orderRepository);
+        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(orderRepository, new EtaCalculator(), FIXED_CLOCK);
         SmartLifecycle lifecycle = requireSmartLifecycle(broadcaster);
         lifecycle.start();
         clearInvocations(orderRepository);
@@ -179,7 +190,7 @@ class OrderTrackingBroadcasterLifecycleTest {
         UUID orderId = UUID.randomUUID();
         UUID riderId = UUID.randomUUID();
         OrderRepository orderRepository = mockOrderRepository(orderId);
-        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(orderRepository);
+        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(orderRepository, new EtaCalculator(), FIXED_CLOCK);
 
         AtomicInteger firstCompleted = new AtomicInteger();
         AtomicInteger secondCompleted = new AtomicInteger();
@@ -218,7 +229,8 @@ class OrderTrackingBroadcasterLifecycleTest {
     private OrderRepository mockOrderRepository(UUID orderId) {
         OrderRepository orderRepository = mock(OrderRepository.class);
         when(orderRepository.findTrackingSnapshot(orderId))
-                .thenReturn(Optional.of(new OrderTrackingEvent(orderId, "PLACED", null, null, null, null)));
+                .thenReturn(Optional.of(new OrderTrackingSnapshot(
+                        orderId, "PLACED", null, null, null, null, 17.40, 78.50, 17.42, 78.52)));
         return orderRepository;
     }
 

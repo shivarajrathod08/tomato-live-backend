@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.tomatolive.order.service.EtaCalculator.EtaEstimate;
 import com.tomatolive.shared.exception.ApiException;
 import com.tomatolive.support.config.SupportAiProperties;
 import com.tomatolive.support.dto.DelayReason;
@@ -55,10 +56,11 @@ class GeminiSupportClientTest {
             SupportAiProperties props = new SupportAiProperties("stub-key-value", baseUrl, "gemini-3.5-flash-lite", 5);
             GeminiSupportClient client = new GeminiSupportClient(buildRestClient(baseUrl, 5), props, objectMapper);
             OrderSupportTools tools = new OrderSupportTools(
-                    new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "PLACED", "PENDING", NOW, NOW),
+                    new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "PLACED", "PENDING", NOW, NOW, 17.40, 78.50, 17.42, 78.52),
                     RiderSupportFacts.unassigned(),
                     new DispatchSupportFacts(0, 0, 0, 0, 0, null, null, null, null),
                     new DelayClassification(DelayReason.PAYMENT_PENDING, List.of("Payment pending."), 0L),
+                    EtaEstimate.unavailable(),
                     NOW);
 
             String answer = client.answer("Where is my order?", tools);
@@ -101,10 +103,11 @@ class GeminiSupportClientTest {
             GeminiSupportClient client = new GeminiSupportClient(buildRestClient(baseUrl, 5), props, objectMapper);
 
             OrderSupportTools tools = new OrderSupportTools(
-                    new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "READY", "SUCCEEDED", NOW.minusSeconds(300), NOW.minusSeconds(180)),
+                    new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "READY", "SUCCEEDED", NOW.minusSeconds(300), NOW.minusSeconds(180), 17.40, 78.50, 17.42, 78.52),
                     RiderSupportFacts.unassigned(),
                     new DispatchSupportFacts(1, 0, 0, 0, 1, "EXPIRED", NOW.minusSeconds(150), NOW.minusSeconds(120), NOW.minusSeconds(120)),
                     new DelayClassification(DelayReason.DISPATCH_RETRIES, List.of("1 offer expired."), 180L),
+                    EtaEstimate.unavailable(),
                     NOW);
 
             String answer = client.answer("Why is my order late?", tools);
@@ -127,6 +130,8 @@ class GeminiSupportClientTest {
                     .isEqualTo("getDelayClassificationFacts");
             assertThat(toolTurnParts.get(1).path("functionResponse").path("response").path("result").path("etaAvailable").asBoolean())
                     .isFalse();
+            assertThat(toolTurnParts.get(1).path("functionResponse").path("response").path("result").path("etaMinutes").isNull())
+                    .isTrue();
         } finally {
             server.stop(0);
         }
@@ -137,10 +142,11 @@ class GeminiSupportClientTest {
         RiderSupportFacts staleRider = new RiderSupportFacts(
                 true, RIDER_ID, "ACTIVE", NOW.minusSeconds(200), 17.41, 78.51, NOW.minusSeconds(95));
         OrderSupportTools tools = new OrderSupportTools(
-                new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "PICKED_UP", "SUCCEEDED", NOW.minusSeconds(300), NOW.minusSeconds(180)),
+                new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "PICKED_UP", "SUCCEEDED", NOW.minusSeconds(300), NOW.minusSeconds(180), 17.40, 78.50, 17.42, 78.52),
                 staleRider,
                 new DispatchSupportFacts(1, 0, 1, 0, 0, "ACCEPTED", NOW.minusSeconds(210), NOW.minusSeconds(180), NOW.minusSeconds(200)),
                 new DelayClassification(DelayReason.RIDER_LOCATION_STALE, List.of("Location stale."), 180L),
+                EtaEstimate.unavailable(),
                 NOW);
 
         RiderToolResult result = tools.getRiderAssignmentAndLocation();
@@ -158,10 +164,11 @@ class GeminiSupportClientTest {
         assertThat(unconfigured.toString()).contains("apiKey=[REDACTED]").doesNotContain("secret");
         GeminiSupportClient disabledClient = new GeminiSupportClient(null, unconfigured, objectMapper);
         OrderSupportTools tools = new OrderSupportTools(
-                new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "PLACED", "PENDING", NOW, NOW),
+                new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "PLACED", "PENDING", NOW, NOW, 17.40, 78.50, 17.42, 78.52),
                 RiderSupportFacts.unassigned(),
                 new DispatchSupportFacts(0, 0, 0, 0, 0, null, null, null, null),
                 new DelayClassification(DelayReason.PAYMENT_PENDING, List.of("Payment pending."), 0L),
+                EtaEstimate.unavailable(),
                 NOW);
 
         assertUnavailable(() -> disabledClient.answer("Where is my order?", tools));
@@ -210,14 +217,64 @@ class GeminiSupportClientTest {
             SupportAiProperties props = new SupportAiProperties("stub-key-value", baseUrl, "test-model", 1);
             GeminiSupportClient client = new GeminiSupportClient(buildRestClient(baseUrl, 1), props, objectMapper);
             OrderSupportTools tools = new OrderSupportTools(
-                    new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "PLACED", "PENDING", NOW, NOW),
+                    new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "PLACED", "PENDING", NOW, NOW, 17.40, 78.50, 17.42, 78.52),
                     RiderSupportFacts.unassigned(),
                     new DispatchSupportFacts(0, 0, 0, 0, 0, null, null, null, null),
                     new DelayClassification(DelayReason.PAYMENT_PENDING, List.of("Payment pending."), 0L),
+                    EtaEstimate.unavailable(),
                     NOW);
             assertUnavailable(() -> client.answer("Where is my order?", tools));
         } finally {
             slowServer.stop(0);
+        }
+    }
+
+    @Test
+    void passesDeterministicBackendEtaAndStraightLineDisclosureInstructionToGemini() throws Exception {
+        List<JsonNode> capturedRequests = new CopyOnWriteArrayList<>();
+        AtomicInteger callIndex = new AtomicInteger();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1beta/models/gemini-3.5-flash-lite:generateContent", exchange -> {
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            capturedRequests.add(objectMapper.readTree(body));
+            int idx = callIndex.getAndIncrement();
+            String reply = idx == 0
+                    ? """
+                            {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"getDelayClassificationFacts","args":{}}}]}}]}
+                            """
+                    : """
+                            {"candidates":[{"content":{"role":"model","parts":[{"text":"Estimated ETA is 8 minutes based on straight-line distance."}]}}]}
+                            """;
+            sendJson(exchange, 200, reply);
+        });
+        server.start();
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            SupportAiProperties props = new SupportAiProperties("stub-key-value", baseUrl, "gemini-3.5-flash-lite", 5);
+            GeminiSupportClient client = new GeminiSupportClient(buildRestClient(baseUrl, 5), props, objectMapper);
+            OrderSupportTools tools = new OrderSupportTools(
+                    new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "PICKED_UP", "SUCCEEDED", NOW.minusSeconds(300), NOW.minusSeconds(120), 17.40, 78.50, 17.42, 78.52),
+                    new RiderSupportFacts(true, RIDER_ID, "ACTIVE", NOW.minusSeconds(180), 17.402, 78.504, NOW.minusSeconds(10)),
+                    new DispatchSupportFacts(1, 0, 1, 0, 0, "ACCEPTED", NOW.minusSeconds(210), NOW.minusSeconds(180), NOW.minusSeconds(200)),
+                    new DelayClassification(DelayReason.NO_DELAY_DETECTED, List.of("On track."), 120L),
+                    new EtaEstimate(true, 8),
+                    NOW);
+
+            String answer = client.answer("Where is my order?", tools);
+            assertThat(answer).contains("8 minutes");
+            assertThat(capturedRequests).hasSize(2);
+            String systemText = capturedRequests.get(0).path("systemInstruction").path("parts").get(0).path("text").asText();
+            assertThat(systemText)
+                    .contains("etaMinutes")
+                    .contains("straight-line")
+                    .contains("Never calculate, adjust, or invent a different ETA");
+            JsonNode resultNode = capturedRequests.get(1).path("contents").get(2).path("parts").get(0)
+                    .path("functionResponse").path("response").path("result");
+            assertThat(resultNode.path("etaAvailable").asBoolean()).isTrue();
+            assertThat(resultNode.path("etaMinutes").asInt()).isEqualTo(8);
+        } finally {
+            server.stop(0);
         }
     }
 

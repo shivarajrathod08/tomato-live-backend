@@ -24,7 +24,8 @@ class DelayClassifierTest {
     void returnsInsufficientDataWhenOrderFactsOrTimingAreMissing() {
         assertThat(classifier.classify(null, null, null, NOW).reason()).isEqualTo(DelayReason.INSUFFICIENT_DATA);
 
-        OrderSupportFacts noTiming = new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "READY", "SUCCEEDED", null, null);
+        OrderSupportFacts noTiming = new OrderSupportFacts(
+                ORDER_ID, CUSTOMER_ID, "READY", "SUCCEEDED", null, null, 17.40, 78.50, 17.42, 78.52);
         assertThat(classifier.classify(noTiming, RiderSupportFacts.unassigned(), emptyDispatch(), NOW).reason())
                 .isEqualTo(DelayReason.INSUFFICIENT_DATA);
     }
@@ -101,7 +102,9 @@ class DelayClassifierTest {
     }
 
     private OrderSupportFacts order(String status, String paymentStatus, Instant changedAt) {
-        return new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, status, paymentStatus, changedAt.minusSeconds(60), changedAt);
+        return new OrderSupportFacts(
+                ORDER_ID, CUSTOMER_ID, status, paymentStatus, changedAt.minusSeconds(60), changedAt,
+                17.40, 78.50, 17.42, 78.52);
     }
 
     private DispatchSupportFacts emptyDispatch() {

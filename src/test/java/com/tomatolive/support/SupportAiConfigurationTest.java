@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tomatolive.order.service.EtaCalculator.EtaEstimate;
 import com.tomatolive.shared.exception.ApiException;
 import com.tomatolive.support.config.SupportAiConfiguration;
 import com.tomatolive.support.config.SupportAiProperties;
@@ -59,10 +60,11 @@ class SupportAiConfigurationTest {
                     SupportAiClient client = context.getBean(SupportAiClient.class);
                     Instant now = Instant.parse("2026-12-25T12:00:00Z");
                     OrderSupportTools tools = new OrderSupportTools(
-                            new OrderSupportFacts(UUID.randomUUID(), UUID.randomUUID(), "PLACED", "PENDING", now, now),
+                            new OrderSupportFacts(UUID.randomUUID(), UUID.randomUUID(), "PLACED", "PENDING", now, now, 17.40, 78.50, 17.42, 78.52),
                             RiderSupportFacts.unassigned(),
                             new DispatchSupportFacts(0, 0, 0, 0, 0, null, null, null, null),
                             new DelayClassification(DelayReason.PAYMENT_PENDING, List.of("Payment pending."), 0L),
+                            EtaEstimate.unavailable(),
                             now);
                     assertThatThrownBy(() -> client.answer("Where is my order?", tools))
                             .isInstanceOf(ApiException.class)

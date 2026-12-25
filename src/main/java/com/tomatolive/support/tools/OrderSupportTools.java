@@ -1,5 +1,6 @@
 package com.tomatolive.support.tools;
 
+import com.tomatolive.order.service.EtaCalculator.EtaEstimate;
 import com.tomatolive.rider.service.RiderStateService;
 import com.tomatolive.support.dto.DelayReason;
 import com.tomatolive.support.repository.SupportFacts.DispatchSupportFacts;
@@ -23,6 +24,7 @@ public class OrderSupportTools {
     private final RiderSupportFacts rider;
     private final DispatchSupportFacts dispatch;
     private final DelayClassification classification;
+    private final EtaEstimate etaEstimate;
     private final Instant now;
 
     public OrderSupportTools(
@@ -30,11 +32,13 @@ public class OrderSupportTools {
             RiderSupportFacts rider,
             DispatchSupportFacts dispatch,
             DelayClassification classification,
+            EtaEstimate etaEstimate,
             Instant now) {
         this.order = order;
         this.rider = rider;
         this.dispatch = dispatch;
         this.classification = classification;
+        this.etaEstimate = etaEstimate == null ? EtaEstimate.unavailable() : etaEstimate;
         this.now = now;
     }
 
@@ -51,7 +55,7 @@ public class OrderSupportTools {
                         "Returns verified dispatch offer counts, retry status, and latest offer timestamps."),
                 declaration(
                         TOOL_DELAY_FACTS,
-                        "Returns the deterministic backend delay classification, supporting evidence, and whether ETA is available."));
+                        "Returns the deterministic backend delay classification, supporting evidence, etaAvailable, and deterministic etaMinutes when available (straight-line distance estimate without traffic or prep time)."));
     }
 
     public Object invoke(String toolName) {
@@ -117,7 +121,8 @@ public class OrderSupportTools {
                 classification.reason(),
                 classification.evidence(),
                 classification.secondsInCurrentState(),
-                false);
+                etaEstimate.available(),
+                etaEstimate.etaMinutes());
     }
 
     private static Map<String, Object> declaration(String name, String description) {
@@ -173,6 +178,7 @@ public class OrderSupportTools {
             DelayReason delayReason,
             List<String> evidence,
             Long secondsInCurrentState,
-            boolean etaAvailable) {
+            boolean etaAvailable,
+            Integer etaMinutes) {
     }
 }

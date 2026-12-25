@@ -4,13 +4,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.tomatolive.order.dto.OrderTrackingEvent;
 import com.tomatolive.order.repository.OrderRepository;
+import com.tomatolive.order.repository.OrderRepository.OrderTrackingSnapshot;
+import com.tomatolive.order.service.EtaCalculator;
 import com.tomatolive.order.service.OrderTrackingBroadcaster;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -94,9 +98,11 @@ class DeploymentReadinessContractTest {
         UUID orderId = UUID.randomUUID();
         OrderRepository orderRepository = mock(OrderRepository.class);
         when(orderRepository.findTrackingSnapshot(orderId))
-                .thenReturn(Optional.of(new OrderTrackingEvent(orderId, "PLACED", null, null, null, null)));
+                .thenReturn(Optional.of(new OrderTrackingSnapshot(
+                        orderId, "PLACED", null, null, null, null, 17.40, 78.50, 17.42, 78.52)));
 
-        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(orderRepository);
+        OrderTrackingBroadcaster broadcaster = new OrderTrackingBroadcaster(
+                orderRepository, new EtaCalculator(), Clock.fixed(Instant.parse("2026-12-25T12:00:00Z"), ZoneOffset.UTC));
         SseEmitter emitter = broadcaster.subscribe(orderId);
         AtomicBoolean completed = new AtomicBoolean();
         emitter.onCompletion(() -> completed.set(true));

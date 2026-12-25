@@ -14,7 +14,11 @@ public final class SupportFacts {
             String status,
             String paymentStatus,
             Instant createdAt,
-            Instant lastStatusChangedAt) {
+            Instant lastStatusChangedAt,
+            Double restaurantLatitude,
+            Double restaurantLongitude,
+            Double deliveryLatitude,
+            Double deliveryLongitude) {
     }
 
     public record RiderSupportFacts(

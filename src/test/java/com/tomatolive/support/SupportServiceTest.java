@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 
 import com.tomatolive.auth.security.AuthenticatedPrincipal;
 import com.tomatolive.customer.repository.CustomerRepository;
+import com.tomatolive.order.service.EtaCalculator;
 import com.tomatolive.shared.exception.ApiException;
 import com.tomatolive.support.dto.DelayReason;
 import com.tomatolive.support.dto.SupportAskRequest;
@@ -56,6 +57,7 @@ class SupportServiceTest {
                 customerRepository,
                 supportQueryRepository,
                 new DelayClassifier(),
+                new EtaCalculator(),
                 supportAiClient,
                 Clock.fixed(NOW, ZoneOffset.UTC));
 
@@ -70,7 +72,8 @@ class SupportServiceTest {
     void rejectsCrossCustomerOrderWithoutCallingAiClient() {
         when(supportQueryRepository.findOrderSupportFacts(orderId))
                 .thenReturn(Optional.of(new OrderSupportFacts(
-                        orderId, otherCustomerId, "READY", "SUCCEEDED", NOW.minusSeconds(300), NOW.minusSeconds(200))));
+                        orderId, otherCustomerId, "READY", "SUCCEEDED", NOW.minusSeconds(300), NOW.minusSeconds(200),
+                        17.40, 78.50, 17.42, 78.52)));
 
         assertThatThrownBy(() -> service.ask(
                 new AuthenticatedPrincipal(customerUserId, "CUSTOMER"),
@@ -102,7 +105,8 @@ class SupportServiceTest {
     void passesScopedToolsAndPreservesDeterministicDelayClassification() {
         when(supportQueryRepository.findOrderSupportFacts(orderId))
                 .thenReturn(Optional.of(new OrderSupportFacts(
-                        orderId, customerId, "READY", "SUCCEEDED", NOW.minusSeconds(400), NOW.minusSeconds(300))));
+                        orderId, customerId, "READY", "SUCCEEDED", NOW.minusSeconds(400), NOW.minusSeconds(300),
+                        17.40, 78.50, 17.42, 78.52)));
         when(supportQueryRepository.findRiderSupportFacts(orderId)).thenReturn(RiderSupportFacts.unassigned());
         when(supportQueryRepository.findDispatchSupportFacts(orderId)).thenReturn(new DispatchSupportFacts(
                 2, 0, 0, 1, 1, "EXPIRED", NOW.minusSeconds(120), NOW.minusSeconds(90), NOW.minusSeconds(90)));
@@ -116,6 +120,7 @@ class SupportServiceTest {
         assertThat(response.orderId()).isEqualTo(orderId);
         assertThat(response.delayReason()).isEqualTo(DelayReason.DISPATCH_RETRIES);
         assertThat(response.etaAvailable()).isFalse();
+        assertThat(response.etaMinutes()).isNull();
         assertThat(response.evidence()).anyMatch(line -> line.contains("2 offer(s)"));
         assertThat(response.answer()).contains("ETA is unavailable");
 
@@ -123,5 +128,39 @@ class SupportServiceTest {
         verify(supportAiClient).answer(eq("Why is it late?"), captor.capture());
         assertThat(captor.getValue().getOrderInformation().orderId()).isEqualTo(orderId);
         assertThat(captor.getValue().getRiderAssignmentAndLocation().riderAssigned()).isFalse();
+        assertThat(captor.getValue().getDelayClassificationFacts().etaAvailable()).isFalse();
+        assertThat(captor.getValue().getDelayClassificationFacts().etaMinutes()).isNull();
+    }
+
+    @Test
+    void returnsDeterministicEtaMatchingSharedEtaCalculatorForFreshAssignedRider() {
+        UUID riderId = UUID.randomUUID();
+        when(supportQueryRepository.findOrderSupportFacts(orderId))
+                .thenReturn(Optional.of(new OrderSupportFacts(
+                        orderId, customerId, "PICKED_UP", "SUCCEEDED", NOW.minusSeconds(400), NOW.minusSeconds(120),
+                        17.40, 78.50, 17.42, 78.52)));
+        when(supportQueryRepository.findRiderSupportFacts(orderId)).thenReturn(new RiderSupportFacts(
+                true, riderId, "ACTIVE", NOW.minusSeconds(150), 17.402, 78.504, NOW.minusSeconds(10)));
+        when(supportQueryRepository.findDispatchSupportFacts(orderId)).thenReturn(new DispatchSupportFacts(
+                1, 0, 1, 0, 0, "ACCEPTED", NOW.minusSeconds(180), NOW.minusSeconds(150), NOW.minusSeconds(150)));
+        when(supportAiClient.answer(eq("Where is my order?"), any(OrderSupportTools.class)))
+                .thenReturn("Your rider is on the way.");
+
+        int expectedMinutes = new EtaCalculator()
+                .calculate("PICKED_UP", riderId, 17.402, 78.504, NOW.minusSeconds(10),
+                        17.40, 78.50, 17.42, 78.52, NOW)
+                .etaMinutes();
+
+        SupportAskResponse response = service.ask(
+                new AuthenticatedPrincipal(customerUserId, "CUSTOMER"),
+                new SupportAskRequest(orderId, "Where is my order?"));
+
+        assertThat(response.etaAvailable()).isTrue();
+        assertThat(response.etaMinutes()).isEqualTo(expectedMinutes).isPositive();
+
+        ArgumentCaptor<OrderSupportTools> captor = ArgumentCaptor.forClass(OrderSupportTools.class);
+        verify(supportAiClient).answer(eq("Where is my order?"), captor.capture());
+        assertThat(captor.getValue().getDelayClassificationFacts().etaAvailable()).isTrue();
+        assertThat(captor.getValue().getDelayClassificationFacts().etaMinutes()).isEqualTo(expectedMinutes);
     }
 }

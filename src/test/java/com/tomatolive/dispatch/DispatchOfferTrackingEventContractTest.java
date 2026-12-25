@@ -21,6 +21,7 @@ import com.tomatolive.dispatch.repository.DispatchRepository;
 import com.tomatolive.dispatch.repository.DispatchRepository.OfferSnapshot;
 import com.tomatolive.order.dto.OrderTrackingEvent;
 import com.tomatolive.order.repository.OrderRepository;
+import com.tomatolive.order.repository.OrderRepository.OrderTrackingSnapshot;
 import com.tomatolive.order.service.OrderTrackingBroadcaster;
 import com.tomatolive.rider.repository.RiderRepository;
 import java.nio.charset.StandardCharsets;
@@ -195,11 +196,12 @@ class DispatchOfferTrackingEventContractTest {
 
     @Test
     void publishesTrackingEventAfterCommitWhenOfferAccepted() throws Exception {
-        OrderTrackingEvent initialSnapshot = new OrderTrackingEvent(orderId, "READY", null, null, null, null);
-        OrderTrackingEvent assignedSnapshot = new OrderTrackingEvent(
-                orderId, "READY", riderId, 17.392, 78.492, FIXED_NOW);
+        OrderTrackingSnapshot initialSnapshot = new OrderTrackingSnapshot(
+                orderId, "READY", null, null, null, null, 17.39, 78.49, 17.42, 78.52);
+        OrderTrackingSnapshot assignedSnapshot = new OrderTrackingSnapshot(
+                orderId, "READY", riderId, 17.392, 78.492, FIXED_NOW, 17.39, 78.49, 17.42, 78.52);
         AtomicBoolean publishedBeforeCommit = new AtomicBoolean();
-        AtomicReference<OrderTrackingEvent> snapshotRef = new AtomicReference<>(initialSnapshot);
+        AtomicReference<OrderTrackingSnapshot> snapshotRef = new AtomicReference<>(initialSnapshot);
 
         when(orderRepository.findTrackingSnapshot(orderId)).thenAnswer(invocation -> {
             if (!transactionManager.isCommitted() && snapshotRef.get() == assignedSnapshot) {
@@ -229,7 +231,8 @@ class DispatchOfferTrackingEventContractTest {
 
     @Test
     void doesNotPublishTrackingEventWhenOfferAcceptanceRollsBack() {
-        OrderTrackingEvent initialSnapshot = new OrderTrackingEvent(orderId, "READY", null, null, null, null);
+        OrderTrackingSnapshot initialSnapshot = new OrderTrackingSnapshot(
+                orderId, "READY", null, null, null, null, 17.39, 78.49, 17.42, 78.52);
         when(orderRepository.findTrackingSnapshot(orderId)).thenReturn(Optional.of(initialSnapshot));
         when(dispatchRepository.promoteReservationToAssignment(riderId)).thenReturn(false);
 
@@ -266,9 +269,10 @@ class DispatchOfferTrackingEventContractTest {
 
     @Test
     void doesNotPublishDuplicateTrackingEventOnRepeatedAcceptance() {
-        OrderTrackingEvent initialSnapshot = new OrderTrackingEvent(orderId, "READY", null, null, null, null);
-        OrderTrackingEvent assignedSnapshot = new OrderTrackingEvent(
-                orderId, "READY", riderId, 17.392, 78.492, FIXED_NOW);
+        OrderTrackingSnapshot initialSnapshot = new OrderTrackingSnapshot(
+                orderId, "READY", null, null, null, null, 17.39, 78.49, 17.42, 78.52);
+        OrderTrackingSnapshot assignedSnapshot = new OrderTrackingSnapshot(
+                orderId, "READY", riderId, 17.392, 78.492, FIXED_NOW, 17.39, 78.49, 17.42, 78.52);
         AtomicReference<String> offerStatus = new AtomicReference<>("PENDING");
         when(orderRepository.findTrackingSnapshot(orderId))
                 .thenReturn(Optional.of(initialSnapshot))
@@ -294,7 +298,7 @@ class DispatchOfferTrackingEventContractTest {
 
     @Test
     void preservesExistingSseInitialSnapshotAndEventPayloadContract() throws Exception {
-        OrderTrackingEvent unassigned = new OrderTrackingEvent(orderId, "PLACED", null, null, null, null);
+        OrderTrackingEvent unassigned = new OrderTrackingEvent(orderId, "PLACED", null, null, null, null, null, false);
         JsonNode unassignedJson = objectMapper.readTree(objectMapper.writeValueAsString(unassigned));
         assertThat(unassignedJson.get("order_id").asText()).isEqualTo(orderId.toString());
         assertThat(unassignedJson.get("status").asText()).isEqualTo("PLACED");
@@ -302,9 +306,11 @@ class DispatchOfferTrackingEventContractTest {
         assertThat(unassignedJson.get("rider_lat").isNull()).isTrue();
         assertThat(unassignedJson.get("rider_lng").isNull()).isTrue();
         assertThat(unassignedJson.get("location_updated_at").isNull()).isTrue();
+        assertThat(unassignedJson.get("eta_minutes").isNull()).isTrue();
+        assertThat(unassignedJson.get("eta_available").asBoolean()).isFalse();
 
         OrderTrackingEvent assigned = new OrderTrackingEvent(
-                orderId, "READY", riderId, 17.392, 78.492, FIXED_NOW);
+                orderId, "READY", riderId, 17.392, 78.492, FIXED_NOW, 11, true);
         JsonNode assignedJson = objectMapper.readTree(objectMapper.writeValueAsString(assigned));
         assertThat(assignedJson.get("order_id").asText()).isEqualTo(orderId.toString());
         assertThat(assignedJson.get("status").asText()).isEqualTo("READY");
@@ -312,6 +318,8 @@ class DispatchOfferTrackingEventContractTest {
         assertThat(assignedJson.get("rider_lat").asDouble()).isEqualTo(17.392);
         assertThat(assignedJson.get("rider_lng").asDouble()).isEqualTo(78.492);
         assertThat(Instant.parse(assignedJson.get("location_updated_at").asText())).isEqualTo(FIXED_NOW);
+        assertThat(assignedJson.get("eta_minutes").asInt()).isEqualTo(11);
+        assertThat(assignedJson.get("eta_available").asBoolean()).isTrue();
     }
 
     private ResponseEntity<String> postAccept(UUID targetRiderId, UUID targetOfferId, String token) {

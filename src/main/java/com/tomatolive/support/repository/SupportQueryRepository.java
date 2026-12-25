@@ -24,15 +24,23 @@ public class SupportQueryRepository {
         List<OrderSupportFacts> rows = jdbcTemplate.query(
                 "SELECT o.id, o.customer_id, o.status, o.payment_status, o.created_at, "
                         + "(SELECT MAX(h.occurred_at) FROM order_status_history h WHERE h.order_id = o.id) "
-                        + "AS last_status_changed_at "
-                        + "FROM orders o WHERE o.id = ?",
+                        + "AS last_status_changed_at, "
+                        + "rest.latitude AS restaurant_latitude, rest.longitude AS restaurant_longitude, "
+                        + "o.delivery_latitude, o.delivery_longitude "
+                        + "FROM orders o "
+                        + "JOIN restaurants rest ON rest.id = o.restaurant_id "
+                        + "WHERE o.id = ?",
                 (rs, rowNum) -> new OrderSupportFacts(
                         rs.getObject("id", UUID.class),
                         rs.getObject("customer_id", UUID.class),
                         rs.getString("status"),
                         rs.getString("payment_status"),
                         toInstant(rs.getObject("created_at", OffsetDateTime.class)),
-                        toInstant(rs.getObject("last_status_changed_at", OffsetDateTime.class))),
+                        toInstant(rs.getObject("last_status_changed_at", OffsetDateTime.class)),
+                        rs.getObject("restaurant_latitude", Double.class),
+                        rs.getObject("restaurant_longitude", Double.class),
+                        rs.getObject("delivery_latitude", Double.class),
+                        rs.getObject("delivery_longitude", Double.class)),
                 orderId);
         return rows.stream().findFirst();
     }

@@ -27,7 +27,9 @@ public class GeminiSupportClient implements SupportAiClient {
             Never invent order status, payment status, rider assignment, rider location, offer acceptance, delay reasons, or ETA.
             Never report a stale or missing rider location as current.
             Never override the backend delay classification returned by getDelayClassificationFacts.
-            Always state clearly that ETA is currently unavailable.
+            When getDelayClassificationFacts reports etaAvailable=true, report the exact etaMinutes returned by the backend and note that it is a straight-line distance estimate assuming average speed without traffic, road routing, or restaurant preparation time.
+            Never calculate, adjust, or invent a different ETA.
+            When etaAvailable=false, state clearly that ETA is currently unavailable.
             If data is missing or unavailable, state that explicitly instead of guessing.
             Keep the answer concise and factual.
             """;

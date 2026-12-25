@@ -1,7 +1,6 @@
 package com.tomatolive.order.repository;
 
 import com.tomatolive.order.dto.OrderItemResponse;
-import com.tomatolive.order.dto.OrderTrackingEvent;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -216,10 +215,13 @@ public class OrderRepository {
                 riderId);
     }
 
-    public Optional<OrderTrackingEvent> findTrackingSnapshot(UUID orderId) {
-        List<OrderTrackingEvent> rows = jdbcTemplate.query(
-                "SELECT o.id, o.status, ra.rider_id, r.last_latitude, r.last_longitude, r.location_updated_at "
+    public Optional<OrderTrackingSnapshot> findTrackingSnapshot(UUID orderId) {
+        List<OrderTrackingSnapshot> rows = jdbcTemplate.query(
+                "SELECT o.id, o.status, ra.rider_id, r.last_latitude, r.last_longitude, r.location_updated_at, "
+                        + "rest.latitude AS restaurant_latitude, rest.longitude AS restaurant_longitude, "
+                        + "o.delivery_latitude, o.delivery_longitude "
                         + "FROM orders o "
+                        + "JOIN restaurants rest ON rest.id = o.restaurant_id "
                         + "LEFT JOIN rider_assignments ra "
                         + "ON ra.order_id = o.id AND ra.status IN ('ACTIVE', 'COMPLETED') "
                         + "LEFT JOIN riders r ON r.id = ra.rider_id "
@@ -228,16 +230,33 @@ public class OrderRepository {
                         + "LIMIT 1",
                 (resultSet, rowNum) -> {
                     OffsetDateTime updatedAt = resultSet.getObject("location_updated_at", OffsetDateTime.class);
-                    return new OrderTrackingEvent(
+                    return new OrderTrackingSnapshot(
                             resultSet.getObject("id", UUID.class),
                             resultSet.getString("status"),
                             resultSet.getObject("rider_id", UUID.class),
                             resultSet.getObject("last_latitude", Double.class),
                             resultSet.getObject("last_longitude", Double.class),
-                            updatedAt == null ? null : updatedAt.toInstant());
+                            updatedAt == null ? null : updatedAt.toInstant(),
+                            resultSet.getObject("restaurant_latitude", Double.class),
+                            resultSet.getObject("restaurant_longitude", Double.class),
+                            resultSet.getObject("delivery_latitude", Double.class),
+                            resultSet.getObject("delivery_longitude", Double.class));
                 },
                 orderId);
         return rows.stream().findFirst();
+    }
+
+    public record OrderTrackingSnapshot(
+            UUID orderId,
+            String status,
+            UUID riderId,
+            Double riderLat,
+            Double riderLng,
+            Instant locationUpdatedAt,
+            Double restaurantLat,
+            Double restaurantLng,
+            Double deliveryLat,
+            Double deliveryLng) {
     }
 
     public List<UUID> findActiveOrderIdsByRiderId(UUID riderId) {

@@ -2,8 +2,11 @@ package com.tomatolive.order.service;
 
 import com.tomatolive.order.dto.OrderTrackingEvent;
 import com.tomatolive.order.repository.OrderRepository;
+import com.tomatolive.order.repository.OrderRepository.OrderTrackingSnapshot;
+import com.tomatolive.order.service.EtaCalculator.EtaEstimate;
 import com.tomatolive.shared.exception.ApiException;
 import java.io.IOException;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -29,13 +32,20 @@ public class OrderTrackingBroadcaster implements SmartLifecycle, DisposableBean 
     private static final int LIFECYCLE_PHASE = WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE + 1;
 
     private final OrderRepository orderRepository;
+    private final EtaCalculator etaCalculator;
+    private final Clock clock;
     private final ConcurrentHashMap<UUID, CopyOnWriteArrayList<TrackingSseEmitter>> subscribers =
             new ConcurrentHashMap<>();
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicBoolean shuttingDown = new AtomicBoolean();
 
-    public OrderTrackingBroadcaster(OrderRepository orderRepository) {
+    public OrderTrackingBroadcaster(
+            OrderRepository orderRepository,
+            EtaCalculator etaCalculator,
+            Clock clock) {
         this.orderRepository = orderRepository;
+        this.etaCalculator = etaCalculator;
+        this.clock = clock;
     }
 
     public SseEmitter subscribe(UUID orderId) {
@@ -46,6 +56,7 @@ public class OrderTrackingBroadcaster implements SmartLifecycle, DisposableBean 
                     "Order tracking stream is shutting down.");
         }
         OrderTrackingEvent initialSnapshot = orderRepository.findTrackingSnapshot(orderId)
+                .map(this::toTrackingEvent)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found."));
 
         TrackingSseEmitter emitter = new TrackingSseEmitter(SSE_TIMEOUT_MILLIS);
@@ -113,7 +124,32 @@ public class OrderTrackingBroadcaster implements SmartLifecycle, DisposableBean 
         if (shuttingDown.get() || !hasSubscribers(orderId)) {
             return;
         }
-        orderRepository.findTrackingSnapshot(orderId).ifPresent(this::publish);
+        orderRepository.findTrackingSnapshot(orderId)
+                .map(this::toTrackingEvent)
+                .ifPresent(this::publish);
+    }
+
+    private OrderTrackingEvent toTrackingEvent(OrderTrackingSnapshot snapshot) {
+        EtaEstimate eta = etaCalculator.calculate(
+                snapshot.status(),
+                snapshot.riderId(),
+                snapshot.riderLat(),
+                snapshot.riderLng(),
+                snapshot.locationUpdatedAt(),
+                snapshot.restaurantLat(),
+                snapshot.restaurantLng(),
+                snapshot.deliveryLat(),
+                snapshot.deliveryLng(),
+                clock.instant());
+        return new OrderTrackingEvent(
+                snapshot.orderId(),
+                snapshot.status(),
+                snapshot.riderId(),
+                snapshot.riderLat(),
+                snapshot.riderLng(),
+                snapshot.locationUpdatedAt(),
+                eta.etaMinutes(),
+                eta.available());
     }
 
     @Override
