@@ -131,6 +131,10 @@ class SupportQueryRepositoryPostgresIT {
         assertThat(order.paymentStatus()).isEqualTo("SUCCEEDED");
         assertThat(order.createdAt()).isEqualTo(BASE.minusSeconds(600));
         assertThat(order.lastStatusChangedAt()).isEqualTo(BASE.minusSeconds(180));
+        assertThat(order.restaurantLatitude()).isEqualTo(17.40);
+        assertThat(order.restaurantLongitude()).isEqualTo(78.50);
+        assertThat(order.deliveryLatitude()).isEqualTo(17.43);
+        assertThat(order.deliveryLongitude()).isEqualTo(78.53);
 
         RiderSupportFacts unassigned = repository.findRiderSupportFacts(orderId);
         assertThat(unassigned.riderAssigned()).isFalse();

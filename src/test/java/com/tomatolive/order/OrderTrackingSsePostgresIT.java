@@ -10,6 +10,7 @@ import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.tomatolive.order.service.EtaCalculator;
 import com.tomatolive.shared.persistence.IdentitySchemaPostgresIT;
 import java.io.BufferedReader;
 import java.io.Closeable;
@@ -224,6 +225,8 @@ class OrderTrackingSsePostgresIT {
             assertThat(data.get("rider_lat").isNull()).isTrue();
             assertThat(data.get("rider_lng").isNull()).isTrue();
             assertThat(data.get("location_updated_at").isNull()).isTrue();
+            assertThat(data.get("eta_available").asBoolean()).isFalse();
+            assertThat(data.get("eta_minutes").isNull()).isTrue();
         }
     }
 
@@ -282,11 +285,18 @@ class OrderTrackingSsePostgresIT {
 
             JsonNode a1Loc = objectMapper.readTree(a1LocFuture.get(10, TimeUnit.SECONDS).data());
             JsonNode a2Loc = objectMapper.readTree(a2LocFuture.get(10, TimeUnit.SECONDS).data());
+            int expectedEta = new EtaCalculator()
+                    .calculate("READY", riderId, 17.402, 78.504, FIXED_NOW, 17.40, 78.50, 17.42, 78.52, FIXED_NOW)
+                    .etaMinutes();
             assertThat(a1Loc.get("rider_id").asText()).isEqualTo(riderId.toString());
             assertThat(a1Loc.get("rider_lat").asDouble()).isEqualTo(17.402);
             assertThat(a1Loc.get("rider_lng").asDouble()).isEqualTo(78.504);
+            assertThat(a1Loc.get("eta_available").asBoolean()).isTrue();
+            assertThat(a1Loc.get("eta_minutes").asInt()).isEqualTo(expectedEta).isPositive();
             assertThat(a2Loc.get("rider_lat").asDouble()).isEqualTo(17.402);
             assertThat(a2Loc.get("rider_lng").asDouble()).isEqualTo(78.504);
+            assertThat(a2Loc.get("eta_available").asBoolean()).isTrue();
+            assertThat(a2Loc.get("eta_minutes").asInt()).isEqualTo(expectedEta);
 
             CompletableFuture<SseEvent> bUpdateFuture = subB.nextEventAsync();
             assertThat(postStatus(orderB, "ACCEPTED", restToken).getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -315,6 +325,44 @@ class OrderTrackingSsePostgresIT {
             assertThat(postStatus(orderId, "ACCEPTED", restToken).getStatusCode()).isEqualTo(HttpStatus.OK);
             JsonNode updated = objectMapper.readTree(nextFuture.get(10, TimeUnit.SECONDS).data());
             assertThat(updated.get("status").asText()).isEqualTo("ACCEPTED");
+        }
+    }
+
+    @Test
+    void marksEtaUnavailableWhenAssignedRiderLocationIsStaleOrOrderIsTerminal() throws Exception {
+        UUID orderId = insertOrder("PICKED_UP", "SUCCEEDED");
+        assignActiveRider(orderId, riderId);
+        jdbcTemplate.update(
+                "UPDATE riders SET last_latitude = 17.402, last_longitude = 78.504, location_updated_at = ? WHERE id = ?",
+                OffsetDateTime.ofInstant(FIXED_NOW.minusSeconds(61), ZoneOffset.UTC), riderId);
+        String customerToken = signJwt(customerUserId, "CUSTOMER");
+
+        try (SseSubscription staleSub = openStream(orderId, customerToken)) {
+            JsonNode staleData = objectMapper.readTree(staleSub.nextEvent().data());
+            assertThat(staleData.get("rider_id").asText()).isEqualTo(riderId.toString());
+            assertThat(staleData.get("eta_available").asBoolean()).isFalse();
+            assertThat(staleData.get("eta_minutes").isNull()).isTrue();
+        }
+
+        jdbcTemplate.update(
+                "UPDATE riders SET last_latitude = 17.402, last_longitude = 78.504, location_updated_at = ? WHERE id = ?",
+                OffsetDateTime.ofInstant(FIXED_NOW.minusSeconds(10), ZoneOffset.UTC), riderId);
+        int expectedEta = new EtaCalculator()
+                .calculate("PICKED_UP", riderId, 17.402, 78.504, FIXED_NOW.minusSeconds(10),
+                        17.40, 78.50, 17.42, 78.52, FIXED_NOW)
+                .etaMinutes();
+        try (SseSubscription freshSub = openStream(orderId, customerToken)) {
+            JsonNode freshData = objectMapper.readTree(freshSub.nextEvent().data());
+            assertThat(freshData.get("eta_available").asBoolean()).isTrue();
+            assertThat(freshData.get("eta_minutes").asInt()).isEqualTo(expectedEta).isPositive();
+        }
+
+        jdbcTemplate.update("UPDATE orders SET status = 'DELIVERED' WHERE id = ?", orderId);
+        try (SseSubscription deliveredSub = openStream(orderId, customerToken)) {
+            JsonNode deliveredData = objectMapper.readTree(deliveredSub.nextEvent().data());
+            assertThat(deliveredData.get("status").asText()).isEqualTo("DELIVERED");
+            assertThat(deliveredData.get("eta_available").asBoolean()).isFalse();
+            assertThat(deliveredData.get("eta_minutes").isNull()).isTrue();
         }
     }
 

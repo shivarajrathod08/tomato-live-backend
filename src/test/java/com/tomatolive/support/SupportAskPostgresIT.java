@@ -12,9 +12,14 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.tomatolive.order.service.EtaCalculator;
 import com.tomatolive.shared.persistence.IdentitySchemaPostgresIT;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -34,6 +39,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
@@ -72,6 +78,7 @@ class SupportAskPostgresIT {
     private static final Instant FIXED_NOW = Instant.parse("2026-12-25T12:00:00Z");
     private static final AtomicInteger MODEL_CALLS = new AtomicInteger();
     private static final AtomicReference<String> SECOND_TURN_TOOL_STATUS = new AtomicReference<>();
+    private static final AtomicReference<JsonNode> SECOND_TURN_DELAY_RESULT = new AtomicReference<>();
     private static HttpServer STUB_GEMINI;
 
     @TestConfiguration
@@ -109,6 +116,8 @@ class SupportAskPostgresIT {
                     JsonNode toolParts = root.path("contents").get(2).path("parts");
                     SECOND_TURN_TOOL_STATUS.set(
                             toolParts.get(0).path("functionResponse").path("response").path("result").path("status").asText());
+                    SECOND_TURN_DELAY_RESULT.set(
+                            toolParts.get(3).path("functionResponse").path("response").path("result"));
                     reply = """
                             {"candidates":[{"content":{"role":"model","parts":[{"text":"Your order is READY and waiting for a rider after dispatch retries. ETA is unavailable."}]}}]}
                             """;
@@ -128,6 +137,9 @@ class SupportAskPostgresIT {
             STUB_GEMINI = null;
         }
     }
+
+    @LocalServerPort
+    private int port;
 
     @Autowired
     private TestRestTemplate restTemplate;
@@ -149,6 +161,7 @@ class SupportAskPostgresIT {
         cleanTables();
         MODEL_CALLS.set(0);
         SECOND_TURN_TOOL_STATUS.set(null);
+        SECOND_TURN_DELAY_RESULT.set(null);
 
         customerOneUserId = UUID.randomUUID();
         customerTwoUserId = UUID.randomUUID();
@@ -223,10 +236,105 @@ class SupportAskPostgresIT {
         assertThat(json.get("orderId").asText()).isEqualTo(orderId.toString());
         assertThat(json.get("delayReason").asText()).isEqualTo("DISPATCH_RETRIES");
         assertThat(json.get("etaAvailable").asBoolean()).isFalse();
+        assertThat(json.get("etaMinutes").isNull()).isTrue();
         assertThat(json.get("answer").asText()).contains("READY").contains("ETA is unavailable");
         assertThat(json.get("evidence").toString()).contains("1 expired");
         assertThat(MODEL_CALLS.get()).isEqualTo(2);
         assertThat(SECOND_TURN_TOOL_STATUS.get()).isEqualTo("READY");
+        assertThat(SECOND_TURN_DELAY_RESULT.get().path("etaAvailable").asBoolean()).isFalse();
+        assertThat(SECOND_TURN_DELAY_RESULT.get().path("etaMinutes").isNull()).isTrue();
+    }
+
+    @Test
+    void reportsIdenticalDeterministicEtaAcrossTrackingSseAndSupportAskForFreshAndStaleLocations() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        UUID offerId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO orders (id, customer_id, restaurant_id, status, payment_status, total_amount, "
+                        + "delivery_latitude, delivery_longitude, idempotency_key, request_fingerprint, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, 'PICKED_UP', 'SUCCEEDED', 300.00, 17.42, 78.52, ?, ?, ?, ?)",
+                orderId, customerOneId, restaurantId, "ask-idem-eta", "fp-ask-eta",
+                utc(FIXED_NOW.minusSeconds(300)), utc(FIXED_NOW.minusSeconds(120)));
+        jdbcTemplate.update(
+                "INSERT INTO order_status_history (id, order_id, from_status, to_status, changed_by_user_id, occurred_at) "
+                        + "VALUES (?, ?, 'READY', 'PICKED_UP', ?, ?)",
+                UUID.randomUUID(), orderId, customerOneUserId, utc(FIXED_NOW.minusSeconds(120)));
+        jdbcTemplate.update(
+                "INSERT INTO dispatch_offers (id, order_id, rider_id, status, distance_meters, created_at, expires_at, responded_at) "
+                        + "VALUES (?, ?, ?, 'ACCEPTED', 250.00, ?, ?, ?)",
+                offerId, orderId, riderId, utc(FIXED_NOW.minusSeconds(210)), utc(FIXED_NOW.minusSeconds(180)), utc(FIXED_NOW.minusSeconds(180)));
+        jdbcTemplate.update(
+                "INSERT INTO rider_assignments (id, order_id, rider_id, offer_id, status, assigned_at) "
+                        + "VALUES (?, ?, ?, ?, 'ACTIVE', ?)",
+                UUID.randomUUID(), orderId, riderId, offerId, utc(FIXED_NOW.minusSeconds(180)));
+        jdbcTemplate.update(
+                "UPDATE riders SET last_latitude = 17.402, last_longitude = 78.504, location_updated_at = ? WHERE id = ?",
+                utc(FIXED_NOW.minusSeconds(10)), riderId);
+
+        String token = signJwt(customerOneUserId, "CUSTOMER");
+        int expectedEta = new EtaCalculator()
+                .calculate("PICKED_UP", riderId, 17.402, 78.504, FIXED_NOW.minusSeconds(10),
+                        17.40, 78.50, 17.42, 78.52, FIXED_NOW)
+                .etaMinutes();
+
+        JsonNode freshSse = readInitialSseEvent(orderId, token);
+        ResponseEntity<String> freshAsk = postAsk(
+                "{\"orderId\":\"" + orderId + "\",\"question\":\"Where is my order?\"}", token);
+        assertThat(freshAsk.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode freshAskJson = objectMapper.readTree(freshAsk.getBody());
+
+        assertThat(freshSse.get("eta_available").asBoolean()).isTrue();
+        assertThat(freshSse.get("eta_minutes").asInt()).isEqualTo(expectedEta).isPositive();
+        assertThat(freshAskJson.get("etaAvailable").asBoolean()).isTrue();
+        assertThat(freshAskJson.get("etaMinutes").asInt()).isEqualTo(expectedEta);
+        assertThat(SECOND_TURN_DELAY_RESULT.get().path("etaAvailable").asBoolean()).isTrue();
+        assertThat(SECOND_TURN_DELAY_RESULT.get().path("etaMinutes").asInt()).isEqualTo(expectedEta);
+
+        MODEL_CALLS.set(0);
+        SECOND_TURN_DELAY_RESULT.set(null);
+        jdbcTemplate.update(
+                "UPDATE riders SET last_latitude = 17.402, last_longitude = 78.504, location_updated_at = ? WHERE id = ?",
+                utc(FIXED_NOW.minusSeconds(61)), riderId);
+
+        JsonNode staleSse = readInitialSseEvent(orderId, token);
+        ResponseEntity<String> staleAsk = postAsk(
+                "{\"orderId\":\"" + orderId + "\",\"question\":\"Where is my order?\"}", token);
+        assertThat(staleAsk.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode staleAskJson = objectMapper.readTree(staleAsk.getBody());
+
+        assertThat(staleSse.get("eta_available").asBoolean()).isFalse();
+        assertThat(staleSse.get("eta_minutes").isNull()).isTrue();
+        assertThat(staleAskJson.get("etaAvailable").asBoolean()).isFalse();
+        assertThat(staleAskJson.get("etaMinutes").isNull()).isTrue();
+        assertThat(SECOND_TURN_DELAY_RESULT.get().path("etaAvailable").asBoolean()).isFalse();
+        assertThat(SECOND_TURN_DELAY_RESULT.get().path("etaMinutes").isNull()).isTrue();
+    }
+
+    private JsonNode readInitialSseEvent(UUID orderId, String token) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) URI.create(
+                "http://127.0.0.1:" + port + "/api/orders/" + orderId + "/track").toURL().openConnection();
+        connection.setRequestMethod("GET");
+        connection.setRequestProperty("Accept", MediaType.TEXT_EVENT_STREAM_VALUE);
+        connection.setRequestProperty("Authorization", "Bearer " + token);
+        connection.setConnectTimeout(5000);
+        connection.setReadTimeout(10000);
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
+            assertThat(connection.getResponseCode()).isEqualTo(200);
+            StringBuilder data = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.isEmpty() && !data.isEmpty()) {
+                    return objectMapper.readTree(data.toString());
+                }
+                if (line.startsWith("data:")) {
+                    data.append(line.substring("data:".length()).trim());
+                }
+            }
+            throw new IOException("SSE stream ended before initial event arrived.");
+        } finally {
+            connection.disconnect();
+        }
     }
 
     private ResponseEntity<String> postAsk(String body, String token) {
