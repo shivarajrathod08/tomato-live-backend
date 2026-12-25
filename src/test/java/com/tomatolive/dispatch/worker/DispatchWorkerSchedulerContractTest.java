@@ -1,7 +1,6 @@
 package com.tomatolive.dispatch.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -21,8 +20,6 @@ import com.tomatolive.shared.messaging.StreamConsumeResult;
 import com.tomatolive.shared.messaging.StreamEventHandler;
 import com.tomatolive.shared.messaging.StreamEventMessage;
 import com.tomatolive.shared.messaging.StreamEventRecord;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.time.Duration;
 import java.time.Instant;
@@ -45,8 +42,6 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 class DispatchWorkerSchedulerContractTest {
 
-    private static final String SCHEDULER_CLASS = "com.tomatolive.dispatch.worker.DispatchWorkerScheduler";
-    private static final String CONFIG_CLASS = "com.tomatolive.dispatch.worker.DispatchWorkerConfig";
     private static final String WORKER_ID = "worker-1";
     private static final String CONSUMER_GROUP = "dispatch-workers";
     private static final String CONSUMER_NAME = "consumer-1";
@@ -63,15 +58,12 @@ class DispatchWorkerSchedulerContractTest {
 
     @Test
     void schedulesOutboxPublishingWithConfiguredIntervalAndBoundedBatch() {
-        Class<?> schedulerClass = requireClass(SCHEDULER_CLASS);
-        Class<?> configClass = requireClass(CONFIG_CLASS);
         OutboxDispatchPublisher publisher = mock(OutboxDispatchPublisher.class);
         DispatchStreamConsumer consumer = mock(DispatchStreamConsumer.class);
         DispatchService dispatchService = mock(DispatchService.class);
         CapturingTaskScheduler taskScheduler = new CapturingTaskScheduler();
 
-        SmartLifecycle lifecycle = newScheduler(
-                schedulerClass, configClass, publisher, consumer, dispatchService, taskScheduler);
+        SmartLifecycle lifecycle = newScheduler(publisher, consumer, dispatchService, taskScheduler);
         lifecycle.start();
 
         assertThat(lifecycle.isRunning()).isTrue();
@@ -88,15 +80,12 @@ class DispatchWorkerSchedulerContractTest {
 
     @Test
     void schedulesStreamConsumptionAndForwardsDuplicateEventsToDispatchService() {
-        Class<?> schedulerClass = requireClass(SCHEDULER_CLASS);
-        Class<?> configClass = requireClass(CONFIG_CLASS);
         OutboxDispatchPublisher publisher = mock(OutboxDispatchPublisher.class);
         DispatchStreamConsumer consumer = mock(DispatchStreamConsumer.class);
         DispatchService dispatchService = mock(DispatchService.class);
         CapturingTaskScheduler taskScheduler = new CapturingTaskScheduler();
 
-        SmartLifecycle lifecycle = newScheduler(
-                schedulerClass, configClass, publisher, consumer, dispatchService, taskScheduler);
+        SmartLifecycle lifecycle = newScheduler(publisher, consumer, dispatchService, taskScheduler);
         lifecycle.start();
 
         ScheduledTask streamTask = taskScheduler.findByDelay(STREAM_INTERVAL);
@@ -132,15 +121,12 @@ class DispatchWorkerSchedulerContractTest {
 
     @Test
     void schedulesExpiredOfferProcessingUsingConfiguredBoundedBatch() {
-        Class<?> schedulerClass = requireClass(SCHEDULER_CLASS);
-        Class<?> configClass = requireClass(CONFIG_CLASS);
         OutboxDispatchPublisher publisher = mock(OutboxDispatchPublisher.class);
         DispatchStreamConsumer consumer = mock(DispatchStreamConsumer.class);
         DispatchService dispatchService = mock(DispatchService.class);
         CapturingTaskScheduler taskScheduler = new CapturingTaskScheduler();
 
-        SmartLifecycle lifecycle = newScheduler(
-                schedulerClass, configClass, publisher, consumer, dispatchService, taskScheduler);
+        SmartLifecycle lifecycle = newScheduler(publisher, consumer, dispatchService, taskScheduler);
         lifecycle.start();
 
         ScheduledTask expiryTask = taskScheduler.findByDelay(EXPIRY_INTERVAL);
@@ -154,8 +140,6 @@ class DispatchWorkerSchedulerContractTest {
 
     @Test
     void recoversAfterTransientPublisherConsumerAndExpiryFailures() {
-        Class<?> schedulerClass = requireClass(SCHEDULER_CLASS);
-        Class<?> configClass = requireClass(CONFIG_CLASS);
         OutboxDispatchPublisher publisher = mock(OutboxDispatchPublisher.class);
         DispatchStreamConsumer consumer = mock(DispatchStreamConsumer.class);
         DispatchService dispatchService = mock(DispatchService.class);
@@ -172,8 +156,7 @@ class DispatchWorkerSchedulerContractTest {
                 .thenThrow(new RuntimeException("transient expiry failure"))
                 .thenReturn(1);
 
-        SmartLifecycle lifecycle = newScheduler(
-                schedulerClass, configClass, publisher, consumer, dispatchService, taskScheduler);
+        SmartLifecycle lifecycle = newScheduler(publisher, consumer, dispatchService, taskScheduler);
         lifecycle.start();
 
         ScheduledTask outboxTask = taskScheduler.findByDelay(OUTBOX_INTERVAL);
@@ -202,8 +185,6 @@ class DispatchWorkerSchedulerContractTest {
 
     @Test
     void preventsOverlappingExecutionsOfSameScheduledJob() throws Exception {
-        Class<?> schedulerClass = requireClass(SCHEDULER_CLASS);
-        Class<?> configClass = requireClass(CONFIG_CLASS);
         OutboxDispatchPublisher publisher = mock(OutboxDispatchPublisher.class);
         DispatchStreamConsumer consumer = mock(DispatchStreamConsumer.class);
         DispatchService dispatchService = mock(DispatchService.class);
@@ -223,8 +204,7 @@ class DispatchWorkerSchedulerContractTest {
                     return 1;
                 });
 
-        SmartLifecycle lifecycle = newScheduler(
-                schedulerClass, configClass, publisher, consumer, dispatchService, taskScheduler);
+        SmartLifecycle lifecycle = newScheduler(publisher, consumer, dispatchService, taskScheduler);
         lifecycle.start();
         ScheduledTask outboxTask = taskScheduler.findByDelay(OUTBOX_INTERVAL);
 
@@ -248,8 +228,6 @@ class DispatchWorkerSchedulerContractTest {
 
     @Test
     void stopsGracefullyWithoutInterruptingInFlightStreamConsumptionOrStartingNewRuns() throws Exception {
-        Class<?> schedulerClass = requireClass(SCHEDULER_CLASS);
-        Class<?> configClass = requireClass(CONFIG_CLASS);
         OutboxDispatchPublisher publisher = mock(OutboxDispatchPublisher.class);
         DispatchStreamConsumer consumer = mock(DispatchStreamConsumer.class);
         DispatchService dispatchService = mock(DispatchService.class);
@@ -267,8 +245,7 @@ class DispatchWorkerSchedulerContractTest {
                     return new StreamConsumeResult(1, 0, 0);
                 });
 
-        SmartLifecycle lifecycle = newScheduler(
-                schedulerClass, configClass, publisher, consumer, dispatchService, taskScheduler);
+        SmartLifecycle lifecycle = newScheduler(publisher, consumer, dispatchService, taskScheduler);
         lifecycle.start();
         CountDownLatch cancelledLatch = taskScheduler.installCancelLatch();
         ScheduledTask streamTask = taskScheduler.findByDelay(STREAM_INTERVAL);
@@ -301,8 +278,6 @@ class DispatchWorkerSchedulerContractTest {
 
     @Test
     void runsAllThreeJobsAutomaticallyOnRealSpringTaskScheduler() throws Exception {
-        Class<?> schedulerClass = requireClass(SCHEDULER_CLASS);
-        Class<?> configClass = requireClass(CONFIG_CLASS);
         OutboxDispatchPublisher publisher = mock(OutboxDispatchPublisher.class);
         DispatchStreamConsumer consumer = mock(DispatchStreamConsumer.class);
         DispatchService dispatchService = mock(DispatchService.class);
@@ -330,13 +305,12 @@ class DispatchWorkerSchedulerContractTest {
         realScheduler.setThreadNamePrefix("dispatch-worker-test-");
         realScheduler.initialize();
         try {
-            Object config = newConfig(
-                    configClass,
+            DispatchWorkerConfig config = newConfig(
                     Duration.ofMillis(10),
                     Duration.ofMillis(10),
                     Duration.ofMillis(10));
-            SmartLifecycle lifecycle = instantiateScheduler(
-                    schedulerClass, configClass, publisher, consumer, dispatchService, realScheduler, config);
+            SmartLifecycle lifecycle = new DispatchWorkerScheduler(
+                    publisher, consumer, dispatchService, realScheduler, config);
             lifecycle.start();
 
             assertThat(outboxRan.await(5, TimeUnit.SECONDS)).isTrue();
@@ -352,15 +326,12 @@ class DispatchWorkerSchedulerContractTest {
 
     @Test
     void doesNotBreakSchedulerWhenStopCalledMultipleTimesOrBeforeStart() {
-        Class<?> schedulerClass = requireClass(SCHEDULER_CLASS);
-        Class<?> configClass = requireClass(CONFIG_CLASS);
         OutboxDispatchPublisher publisher = mock(OutboxDispatchPublisher.class);
         DispatchStreamConsumer consumer = mock(DispatchStreamConsumer.class);
         DispatchService dispatchService = mock(DispatchService.class);
         CapturingTaskScheduler taskScheduler = new CapturingTaskScheduler();
 
-        SmartLifecycle lifecycle = newScheduler(
-                schedulerClass, configClass, publisher, consumer, dispatchService, taskScheduler);
+        SmartLifecycle lifecycle = newScheduler(publisher, consumer, dispatchService, taskScheduler);
         lifecycle.stop();
         assertThat(lifecycle.isRunning()).isFalse();
 
@@ -376,94 +347,33 @@ class DispatchWorkerSchedulerContractTest {
         taskScheduler.findByDelay(OUTBOX_INTERVAL).runnable().run();
     }
 
-    private Class<?> requireClass(String className) {
-        try {
-            return Class.forName(className);
-        } catch (ClassNotFoundException exception) {
-            fail("DispatchWorkerScheduler is not implemented yet: " + className);
-            throw new IllegalStateException(exception);
-        }
-    }
-
     private SmartLifecycle newScheduler(
-            Class<?> schedulerClass,
-            Class<?> configClass,
             OutboxDispatchPublisher publisher,
             DispatchStreamConsumer consumer,
             DispatchService dispatchService,
             TaskScheduler taskScheduler) {
-        Object config = newConfig(configClass, OUTBOX_INTERVAL, STREAM_INTERVAL, EXPIRY_INTERVAL);
-        return instantiateScheduler(
-                schedulerClass, configClass, publisher, consumer, dispatchService, taskScheduler, config);
+        DispatchWorkerConfig config = newConfig(OUTBOX_INTERVAL, STREAM_INTERVAL, EXPIRY_INTERVAL);
+        return new DispatchWorkerScheduler(publisher, consumer, dispatchService, taskScheduler, config);
     }
 
-    private Object newConfig(
-            Class<?> configClass,
+    private DispatchWorkerConfig newConfig(
             Duration outboxInterval,
             Duration streamInterval,
             Duration expiryInterval) {
-        try {
-            Constructor<?> constructor = configClass.getConstructor(
-                    String.class,
-                    String.class,
-                    String.class,
-                    int.class,
-                    Duration.class,
-                    Duration.class,
-                    Duration.class,
-                    int.class,
-                    Duration.class,
-                    Duration.class,
-                    Duration.class,
-                    int.class,
-                    Duration.class);
-            return constructor.newInstance(
-                    WORKER_ID,
-                    CONSUMER_GROUP,
-                    CONSUMER_NAME,
-                    OUTBOX_BATCH_SIZE,
-                    OUTBOX_LEASE,
-                    OUTBOX_RETRY_DELAY,
-                    outboxInterval,
-                    STREAM_BATCH_SIZE,
-                    STREAM_BLOCK_TIMEOUT,
-                    STREAM_MIN_IDLE,
-                    streamInterval,
-                    EXPIRY_BATCH_SIZE,
-                    expiryInterval);
-        } catch (NoSuchMethodException | IllegalAccessException | InstantiationException exception) {
-            fail("DispatchWorkerConfig constructor does not match contract.");
-            throw new IllegalStateException(exception);
-        } catch (InvocationTargetException exception) {
-            throw new IllegalStateException(exception.getCause());
-        }
-    }
-
-    private SmartLifecycle instantiateScheduler(
-            Class<?> schedulerClass,
-            Class<?> configClass,
-            OutboxDispatchPublisher publisher,
-            DispatchStreamConsumer consumer,
-            DispatchService dispatchService,
-            TaskScheduler taskScheduler,
-            Object config) {
-        try {
-            Constructor<?> constructor = schedulerClass.getConstructor(
-                    OutboxDispatchPublisher.class,
-                    DispatchStreamConsumer.class,
-                    DispatchService.class,
-                    TaskScheduler.class,
-                    configClass);
-            Object instance = constructor.newInstance(
-                    publisher, consumer, dispatchService, taskScheduler, config);
-            assertThat(instance).isInstanceOf(SmartLifecycle.class);
-            return (SmartLifecycle) instance;
-        } catch (NoSuchMethodException | IllegalAccessException | InstantiationException exception) {
-            fail("DispatchWorkerScheduler constructor does not match contract.");
-            throw new IllegalStateException(exception);
-        } catch (InvocationTargetException exception) {
-            throw new IllegalStateException(exception.getCause());
-        }
+        return new DispatchWorkerConfig(
+                WORKER_ID,
+                CONSUMER_GROUP,
+                CONSUMER_NAME,
+                OUTBOX_BATCH_SIZE,
+                OUTBOX_LEASE,
+                OUTBOX_RETRY_DELAY,
+                outboxInterval,
+                STREAM_BATCH_SIZE,
+                STREAM_BLOCK_TIMEOUT,
+                STREAM_MIN_IDLE,
+                streamInterval,
+                EXPIRY_BATCH_SIZE,
+                expiryInterval);
     }
 
     private StreamEventRecord readyEventRecord() {
