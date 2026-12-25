@@ -203,7 +203,8 @@ PostgreSQL, Redis, and load integration tests skip automatically when their opt-
 ./mvnw test
 ```
 
-Latest verified result on `f5919b8` (with `GEMINI_API_KEY` and `TEST_*` unset): **`477/477` passing** (`0` failures, `0` errors, `0` skipped).
+Latest verified result on `4b0cf73` (with `GEMINI_API_KEY` and `TEST_*` unset): **`478/478` passing** (`0` failures, `0` errors, `0` skipped).
+- Cycle 60 baseline (`f5919b8`): `477/477` passing (`+1` documentation contract test added in Cycle 61).
 
 ### Focused test classes
 
