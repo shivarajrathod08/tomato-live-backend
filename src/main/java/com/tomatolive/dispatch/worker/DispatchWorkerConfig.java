@@ -15,7 +15,12 @@ public record DispatchWorkerConfig(
         Duration streamMinIdleTime,
         Duration streamPollInterval,
         int expiryBatchSize,
-        Duration expiryPollInterval) {
+        Duration expiryPollInterval,
+        int recoveryBatchSize,
+        Duration recoveryPollInterval) {
+
+    public static final int DEFAULT_RECOVERY_BATCH_SIZE = 100;
+    public static final Duration DEFAULT_RECOVERY_POLL_INTERVAL = Duration.ofSeconds(5);
 
     public DispatchWorkerConfig {
         requireNonBlank(workerId, "workerId");
@@ -31,6 +36,40 @@ public record DispatchWorkerConfig(
         requirePositiveDuration(streamPollInterval, "streamPollInterval");
         requirePositive(expiryBatchSize, "expiryBatchSize");
         requirePositiveDuration(expiryPollInterval, "expiryPollInterval");
+        requirePositive(recoveryBatchSize, "recoveryBatchSize");
+        requirePositiveDuration(recoveryPollInterval, "recoveryPollInterval");
+    }
+
+    public DispatchWorkerConfig(
+            String workerId,
+            String consumerGroup,
+            String consumerName,
+            int outboxBatchSize,
+            Duration outboxLeaseDuration,
+            Duration outboxRetryDelay,
+            Duration outboxPollInterval,
+            int streamBatchSize,
+            Duration streamBlockTimeout,
+            Duration streamMinIdleTime,
+            Duration streamPollInterval,
+            int expiryBatchSize,
+            Duration expiryPollInterval) {
+        this(
+                workerId,
+                consumerGroup,
+                consumerName,
+                outboxBatchSize,
+                outboxLeaseDuration,
+                outboxRetryDelay,
+                outboxPollInterval,
+                streamBatchSize,
+                streamBlockTimeout,
+                streamMinIdleTime,
+                streamPollInterval,
+                expiryBatchSize,
+                expiryPollInterval,
+                DEFAULT_RECOVERY_BATCH_SIZE,
+                DEFAULT_RECOVERY_POLL_INTERVAL);
     }
 
     private static void requireNonBlank(String value, String name) {

@@ -23,6 +23,8 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -32,6 +34,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class DispatchService {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(DispatchService.class);
     private static final String AGGREGATE_TYPE_ORDER = "ORDER";
     private static final String EVENT_READY_FOR_DISPATCH = "ORDER_READY_FOR_DISPATCH";
     private static final String STATUS_READY = "READY";
@@ -211,6 +214,29 @@ public class DispatchService {
         if (Boolean.TRUE.equals(released)) {
             dispatchOrder(orderId);
         }
+    }
+
+    public int recoverUndispatchedOrders(int batchSize) {
+        if (batchSize <= 0) {
+            throw new IllegalArgumentException("batchSize must be positive.");
+        }
+        Instant now = clock.instant();
+        OffsetDateTime nowUtc = DispatchRepository.toUtc(now);
+        OffsetDateTime onlineSince = DispatchRepository.toUtc(now.minus(RiderStateService.ONLINE_THRESHOLD));
+        List<UUID> candidates = dispatchRepository.findRecoverableReadyOrderIds(
+                maxRadiusMeters, onlineSince, nowUtc, batchSize);
+        int dispatchedCount = 0;
+        for (UUID orderId : candidates) {
+            try {
+                if (dispatchOrder(orderId)) {
+                    dispatchedCount++;
+                }
+            } catch (RuntimeException exception) {
+                LOGGER.warn("Dispatch recovery failed for order {} with {}",
+                        orderId, exception.getClass().getSimpleName());
+            }
+        }
+        return dispatchedCount;
     }
 
     public int expirePendingOffers() {

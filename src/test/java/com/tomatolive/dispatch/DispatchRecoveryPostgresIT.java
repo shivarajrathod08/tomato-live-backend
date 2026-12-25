@@ -182,7 +182,7 @@ class DispatchRecoveryPostgresIT {
         UUID orderId = insertReadyOrderWithOutbox("READY", "SUCCEEDED", BASE_INSTANT);
         UUID riderId = insertRider(false, NEAR_LAT, NEAR_LNG, BASE_INSTANT, 2, 0, 0);
 
-        runRecoveryCycle(10);
+        drainInitialDispatch(10);
         assertThat(outboxStatus(orderId)).isEqualTo("PUBLISHED");
         assertThat(offerCount(orderId)).isZero();
 
@@ -203,7 +203,7 @@ class DispatchRecoveryPostgresIT {
         UUID farRiderId = insertRider(true, FAR_LAT, FAR_LNG, BASE_INSTANT, 2, 0, 0);
         UUID fullRiderId = insertRider(true, NEAR_LAT, NEAR_LNG, BASE_INSTANT, 1, 1, 0);
 
-        runRecoveryCycle(10);
+        drainInitialDispatch(10);
         assertThat(offerCount(orderId)).isZero();
 
         jdbcTemplate.update("UPDATE riders SET location_updated_at = ? WHERE id = ?",
@@ -221,7 +221,7 @@ class DispatchRecoveryPostgresIT {
         UUID orderId = insertReadyOrderWithOutbox("READY", "SUCCEEDED", BASE_INSTANT);
         UUID riderId = insertRider(true, FAR_LAT, FAR_LNG, BASE_INSTANT, 2, 0, 0);
 
-        runRecoveryCycle(10);
+        drainInitialDispatch(10);
         assertThat(offerCount(orderId)).isZero();
 
         jdbcTemplate.update(
@@ -239,7 +239,7 @@ class DispatchRecoveryPostgresIT {
         insertRider(true, NEAR_LAT, NEAR_LNG, BASE_INSTANT, 2, 0, 0);
         insertRider(true, NEAR_LAT + 0.001, NEAR_LNG, BASE_INSTANT, 2, 0, 0);
 
-        runRecoveryCycle(10);
+        drainInitialDispatch(10);
         assertThat(pendingOfferCount(orderId)).isEqualTo(1);
 
         runRecoveryCycle(10);
@@ -292,7 +292,7 @@ class DispatchRecoveryPostgresIT {
                 UUID.randomUUID(), orderId, firstRiderId, utc(BASE_INSTANT),
                 utc(BASE_INSTANT.plusSeconds(30)), utc(BASE_INSTANT));
 
-        runRecoveryCycle(10);
+        drainInitialDispatch(10);
         assertThat(pendingOfferCount(orderId)).isZero();
 
         UUID secondRiderId = insertRider(true, NEAR_LAT + 0.002, NEAR_LNG, BASE_INSTANT, 2, 0, 0);
@@ -306,7 +306,7 @@ class DispatchRecoveryPostgresIT {
     @Test
     void concurrentRecoveryCyclesProduceExactlyOnePendingOfferAndNoDoubleAssignment() throws Exception {
         UUID orderId = insertReadyOrderWithOutbox("READY", "SUCCEEDED", BASE_INSTANT);
-        runRecoveryCycle(10);
+        drainInitialDispatch(10);
         assertThat(offerCount(orderId)).isZero();
 
         insertRider(true, NEAR_LAT, NEAR_LNG, BASE_INSTANT, 2, 0, 0);
@@ -350,9 +350,10 @@ class DispatchRecoveryPostgresIT {
         for (int i = 0; i < 4; i++) {
             orderIds.add(insertReadyOrderWithOutbox("READY", "SUCCEEDED", BASE_INSTANT.plusSeconds(i)));
         }
-        runRecoveryCycle(10);
+        drainInitialDispatch(10);
         assertThat(totalPendingOffers()).isZero();
 
+        clock.setInstant(BASE_INSTANT.plusSeconds(10));
         for (int i = 0; i < 4; i++) {
             insertRider(true, NEAR_LAT + (i * 0.001), NEAR_LNG, BASE_INSTANT.plusSeconds(10), 1, 0, 0);
         }
@@ -367,7 +368,28 @@ class DispatchRecoveryPostgresIT {
         }
     }
 
-    private void runRecoveryCycle(int batchSize) {
+    @Test
+    void preventsBatchStarvationWhenOlderReadyOrdersHaveNoNearbyEligibleRiders() {
+        UUID farRestaurantUserId = insertUser("far-rest-" + UUID.randomUUID() + "@example.com", "RESTAURANT");
+        UUID farRestaurantId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO restaurants (id, user_id, name, latitude, longitude) VALUES (?, ?, ?, ?, ?)",
+                farRestaurantId, farRestaurantUserId, "Far Bistro", FAR_LAT, FAR_LNG);
+
+        UUID olderStrandedOne = insertOrderForRestaurant(farRestaurantId, "READY", "SUCCEEDED", BASE_INSTANT.minusSeconds(20));
+        UUID olderStrandedTwo = insertOrderForRestaurant(farRestaurantId, "READY", "SUCCEEDED", BASE_INSTANT.minusSeconds(10));
+        UUID newerServable = insertReadyOrderWithOutbox("READY", "SUCCEEDED", BASE_INSTANT);
+        UUID nearRiderId = insertRider(true, NEAR_LAT, NEAR_LNG, BASE_INSTANT, 1, 0, 0);
+
+        runRecoveryCycle(1);
+
+        assertThat(offerCount(olderStrandedOne)).isZero();
+        assertThat(offerCount(olderStrandedTwo)).isZero();
+        assertThat(pendingOfferCount(newerServable)).isEqualTo(1);
+        assertThat(offeredRiderId(newerServable)).isEqualTo(nearRiderId);
+    }
+
+    private void drainInitialDispatch(int batchSize) {
         outboxDispatchPublisher.publishNextBatch(
                 "recovery-test-worker",
                 batchSize,
@@ -382,10 +404,21 @@ class DispatchRecoveryPostgresIT {
                 Duration.ZERO,
                 Duration.ofSeconds(60),
                 dispatchService::handleStreamEvent);
-        dispatchService.expirePendingOffers(batchSize);
+    }
+
+    private void runRecoveryCycle(int batchSize) {
+        dispatchService.recoverUndispatchedOrders(batchSize);
     }
 
     private UUID insertReadyOrderWithOutbox(String status, String paymentStatus, Instant createdAt) {
+        return insertOrderForRestaurant(restaurantId, status, paymentStatus, createdAt);
+    }
+
+    private UUID insertOrderForRestaurant(
+            UUID targetRestaurantId,
+            String status,
+            String paymentStatus,
+            Instant createdAt) {
         UUID orderId = UUID.randomUUID();
         OffsetDateTime ts = utc(createdAt);
         jdbcTemplate.update(
@@ -393,7 +426,7 @@ class DispatchRecoveryPostgresIT {
                         + "currency, delivery_latitude, delivery_longitude, idempotency_key, request_fingerprint, "
                         + "created_at, updated_at) "
                         + "VALUES (?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?)",
-                orderId, customerId, restaurantId, status, paymentStatus, new BigDecimal("250.00"),
+                orderId, customerId, targetRestaurantId, status, paymentStatus, new BigDecimal("250.00"),
                 NEAR_LAT, NEAR_LNG, "idem-" + orderId, "fp-" + orderId, ts, ts);
         if ("READY".equals(status) && "SUCCEEDED".equals(paymentStatus)) {
             outboxEventRepository.insertIfAbsent(
@@ -401,7 +434,7 @@ class DispatchRecoveryPostgresIT {
                     "ORDER",
                     orderId,
                     "ORDER_READY_FOR_DISPATCH",
-                    "{\"orderId\":\"" + orderId + "\",\"restaurantId\":\"" + restaurantId + "\"}",
+                    "{\"orderId\":\"" + orderId + "\",\"restaurantId\":\"" + targetRestaurantId + "\"}",
                     ts);
         }
         return orderId;

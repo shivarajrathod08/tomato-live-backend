@@ -23,7 +23,7 @@ public class DispatchWorkerConfiguration {
     @Bean(name = "dispatchWorkerTaskScheduler", destroyMethod = "shutdown")
     ThreadPoolTaskScheduler dispatchWorkerTaskScheduler() {
         ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(3);
+        scheduler.setPoolSize(4);
         scheduler.setThreadNamePrefix("dispatch-worker-");
         scheduler.setWaitForTasksToCompleteOnShutdown(true);
         scheduler.setAwaitTerminationSeconds(30);

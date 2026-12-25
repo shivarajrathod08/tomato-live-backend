@@ -14,12 +14,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class DispatchRepository {
 
-    private static final String HAVERSINE_METERS_SQL =
-            "6371000.0 * 2.0 * asin(sqrt(least(1.0, greatest(0.0, "
-                    + "power(sin(radians(r.last_latitude - ?) / 2.0), 2) "
-                    + "+ cos(radians(?)) * cos(radians(r.last_latitude)) "
-                    + "* power(sin(radians(r.last_longitude - ?) / 2.0), 2)"
-                    + "))))";
+    private static final String HAVERSINE_METERS_SQL = haversineMetersSql("?", "?");
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -285,8 +280,57 @@ public class DispatchRepository {
                 assignedAt);
     }
 
+    public List<UUID> findRecoverableReadyOrderIds(
+            double maxRadiusMeters,
+            OffsetDateTime onlineSince,
+            OffsetDateTime now,
+            int limit) {
+        return jdbcTemplate.query(
+                "SELECT o.id "
+                        + "FROM orders o "
+                        + "JOIN restaurants rest ON rest.id = o.restaurant_id "
+                        + "WHERE o.status = 'READY' "
+                        + "AND o.payment_status = 'SUCCEEDED' "
+                        + "AND NOT EXISTS ("
+                        + "SELECT 1 FROM rider_assignments a "
+                        + "WHERE a.order_id = o.id AND a.status = 'ACTIVE'"
+                        + ") "
+                        + "AND NOT EXISTS ("
+                        + "SELECT 1 FROM dispatch_offers d "
+                        + "WHERE d.order_id = o.id AND d.status = 'PENDING'"
+                        + ") "
+                        + "AND EXISTS ("
+                        + "SELECT 1 FROM riders r "
+                        + "WHERE r.available = TRUE "
+                        + "AND r.location_updated_at IS NOT NULL "
+                        + "AND r.location_updated_at >= ? "
+                        + "AND r.location_updated_at <= ? "
+                        + "AND r.active_assignments + r.reserved_offers < r.capacity "
+                        + "AND NOT EXISTS ("
+                        + "SELECT 1 FROM dispatch_offers prev "
+                        + "WHERE prev.order_id = o.id AND prev.rider_id = r.id"
+                        + ") "
+                        + "AND " + haversineMetersSql("rest.latitude", "rest.longitude") + " <= ?"
+                        + ") "
+                        + "ORDER BY o.updated_at ASC, o.id ASC "
+                        + "LIMIT ?",
+                (rs, rowNum) -> rs.getObject("id", UUID.class),
+                onlineSince,
+                now,
+                maxRadiusMeters,
+                limit);
+    }
+
     public static OffsetDateTime toUtc(Instant instant) {
         return OffsetDateTime.ofInstant(instant, ZoneOffset.UTC);
+    }
+
+    private static String haversineMetersSql(String latExpr, String lngExpr) {
+        return "6371000.0 * 2.0 * asin(sqrt(least(1.0, greatest(0.0, "
+                + "power(sin(radians(r.last_latitude - " + latExpr + ") / 2.0), 2) "
+                + "+ cos(radians(" + latExpr + ")) * cos(radians(r.last_latitude)) "
+                + "* power(sin(radians(r.last_longitude - " + lngExpr + ") / 2.0), 2)"
+                + "))))";
     }
 
     public record OrderDispatchSnapshot(

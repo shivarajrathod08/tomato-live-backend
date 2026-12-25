@@ -75,7 +75,7 @@ class DispatchWorkerSchedulerContractTest {
         lifecycle.start();
 
         assertThat(lifecycle.isRunning()).isTrue();
-        assertThat(taskScheduler.tasks).hasSize(3);
+        assertThat(taskScheduler.tasks).hasSize(4);
         ScheduledTask outboxTask = taskScheduler.findByDelay(OUTBOX_INTERVAL);
         when(publisher.publishNextBatch(WORKER_ID, OUTBOX_BATCH_SIZE, OUTBOX_LEASE, OUTBOX_RETRY_DELAY))
                 .thenReturn(2);
@@ -366,7 +366,7 @@ class DispatchWorkerSchedulerContractTest {
 
         lifecycle.start();
         lifecycle.start();
-        assertThat(taskScheduler.tasks).hasSize(3);
+        assertThat(taskScheduler.tasks).hasSize(4);
 
         lifecycle.stop();
         lifecycle.stop();

@@ -67,3 +67,5 @@ tomato:
     stream-poll-interval: ${WORKERS_STREAM_POLL_INTERVAL:1s}
     expiry-batch-size: ${WORKERS_EXPIRY_BATCH_SIZE:100}
     expiry-poll-interval: ${WORKERS_EXPIRY_POLL_INTERVAL:5s}
+    recovery-batch-size: ${WORKERS_RECOVERY_BATCH_SIZE:100}
+    recovery-poll-interval: ${WORKERS_RECOVERY_POLL_INTERVAL:5s}

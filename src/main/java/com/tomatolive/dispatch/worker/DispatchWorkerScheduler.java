@@ -30,6 +30,7 @@ public class DispatchWorkerScheduler implements SmartLifecycle {
     private final AtomicBoolean outboxInFlight = new AtomicBoolean();
     private final AtomicBoolean streamInFlight = new AtomicBoolean();
     private final AtomicBoolean expiryInFlight = new AtomicBoolean();
+    private final AtomicBoolean recoveryInFlight = new AtomicBoolean();
     private final List<ScheduledFuture<?>> scheduledFutures = new ArrayList<>();
 
     private volatile boolean running;
@@ -66,6 +67,8 @@ public class DispatchWorkerScheduler implements SmartLifecycle {
                     this::runStreamConsumer, config.streamPollInterval()));
             scheduledFutures.add(taskScheduler.scheduleWithFixedDelay(
                     this::runExpirySweep, config.expiryPollInterval()));
+            scheduledFutures.add(taskScheduler.scheduleWithFixedDelay(
+                    this::runRecoverySweep, config.recoveryPollInterval()));
         }
     }
 
@@ -121,6 +124,11 @@ public class DispatchWorkerScheduler implements SmartLifecycle {
 
     private void runExpirySweep() {
         runJob("expiry-sweep", expiryInFlight, () -> dispatchService.expirePendingOffers(config.expiryBatchSize()));
+    }
+
+    private void runRecoverySweep() {
+        runJob("recovery-sweep", recoveryInFlight,
+                () -> dispatchService.recoverUndispatchedOrders(config.recoveryBatchSize()));
     }
 
     private void runJob(String jobName, AtomicBoolean inFlight, Runnable action) {

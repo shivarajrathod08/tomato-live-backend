@@ -23,7 +23,9 @@ public record DispatchWorkerProperties(
         @NotNull Duration streamMinIdleTime,
         @NotNull Duration streamPollInterval,
         @Positive int expiryBatchSize,
-        @NotNull Duration expiryPollInterval) {
+        @NotNull Duration expiryPollInterval,
+        @Positive int recoveryBatchSize,
+        @NotNull Duration recoveryPollInterval) {
 
     public DispatchWorkerConfig toConfig() {
         return new DispatchWorkerConfig(
@@ -39,6 +41,8 @@ public record DispatchWorkerProperties(
                 streamMinIdleTime,
                 streamPollInterval,
                 expiryBatchSize,
-                expiryPollInterval);
+                expiryPollInterval,
+                recoveryBatchSize,
+                recoveryPollInterval);
     }
 }
