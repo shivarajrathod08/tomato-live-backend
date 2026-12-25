@@ -41,4 +41,12 @@ public class RestaurantRepository {
                 userId);
         return ids.stream().findFirst();
     }
+
+    public boolean existsById(UUID restaurantId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM restaurants WHERE id = ?",
+                Integer.class,
+                restaurantId);
+        return count != null && count > 0;
+    }
 }

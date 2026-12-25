@@ -51,4 +51,17 @@ public class MenuItemRepository {
                         resultSet.getBoolean("available")),
                 itemIds.toArray());
     }
+
+    public List<MenuItem> findByRestaurantId(UUID restaurantId) {
+        return jdbcTemplate.query(
+                "SELECT id, restaurant_id, name, price, available FROM menu_items "
+                        + "WHERE restaurant_id = ? ORDER BY name ASC, id ASC",
+                (resultSet, rowNum) -> new MenuItem(
+                        resultSet.getObject("id", UUID.class),
+                        resultSet.getObject("restaurant_id", UUID.class),
+                        resultSet.getString("name"),
+                        resultSet.getBigDecimal("price"),
+                        resultSet.getBoolean("available")),
+                restaurantId);
+    }
 }
