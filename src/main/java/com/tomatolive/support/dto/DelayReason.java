@@ -1,0 +1,11 @@
+package com.tomatolive.support.dto;
+
+public enum DelayReason {
+    NO_RIDER_ASSIGNED,
+    DISPATCH_RETRIES,
+    RIDER_LOCATION_STALE,
+    RESTAURANT_PREPARATION_DELAY,
+    PAYMENT_PENDING,
+    NO_DELAY_DETECTED,
+    INSUFFICIENT_DATA
+}
