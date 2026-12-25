@@ -79,3 +79,7 @@ services:
         value: "100"
       - key: WORKERS_RECOVERY_POLL_INTERVAL
         value: "5s"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SUPPORT_AI_MODEL
+        value: "gemini-3.5-flash-lite"

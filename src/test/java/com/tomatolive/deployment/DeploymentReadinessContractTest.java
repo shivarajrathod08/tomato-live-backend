@@ -159,6 +159,8 @@ class DeploymentReadinessContractTest {
         assertThat(envByKey.get("REDIS_PASSWORD")).containsEntry("value", "");
         assertThat(envByKey.get("REDIS_DATABASE")).containsEntry("value", "0");
         assertThat(envByKey.get("REDIS_TIMEOUT_SECONDS")).containsEntry("value", "5");
+        assertThat(envByKey.get("GEMINI_API_KEY")).containsEntry("sync", false);
+        assertThat(envByKey.get("SUPPORT_AI_MODEL")).containsEntry("value", "gemini-3.5-flash-lite");
 
         Map<String, Object> redisHostRef = (Map<String, Object>) envByKey.get("REDIS_HOST").get("fromService");
         Map<String, Object> redisPortRef = (Map<String, Object>) envByKey.get("REDIS_PORT").get("fromService");
