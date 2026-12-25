@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -26,6 +27,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 class GlobalExceptionHandlerTest {
 
@@ -114,6 +116,23 @@ class GlobalExceptionHandlerTest {
                 .andExpect(jsonPath("$.details").isArray());
     }
 
+    @Test
+    void returnsStandardizedNotFoundForMissingResource() throws Exception {
+        MockMvc mockMvc = buildMockMvc();
+
+        mockMvc.perform(get("/api/test/missing-resource"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.timestamp").value("2026-12-21T10:00:00Z"))
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.error").value("NOT_FOUND"))
+                .andExpect(jsonPath("$.message").value("Resource not found."))
+                .andExpect(jsonPath("$.path").value("/api/test/missing-resource"))
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"))
+                .andExpect(jsonPath("$.details").isArray())
+                .andExpect(jsonPath("$.details").isEmpty());
+    }
+
     private MockMvc buildMockMvc() {
         return MockMvcBuilders.standaloneSetup(new FailingController())
                 .setControllerAdvice(new GlobalExceptionHandler(FIXED_CLOCK))
@@ -148,6 +167,11 @@ class GlobalExceptionHandlerTest {
         @GetMapping("/api/test/orders/{id}")
         String getById(@PathVariable UUID id) {
             return id.toString();
+        }
+
+        @GetMapping("/api/test/missing-resource")
+        String throwMissingResource() throws NoResourceFoundException {
+            throw new NoResourceFoundException(HttpMethod.GET, "/api/test/missing-resource");
         }
     }
 }
