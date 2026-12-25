@@ -58,33 +58,13 @@ public class GlobalExceptionHandler {
                 details);
     }
 
-    @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<ApiError> handleUnreadableMessageException(
-            HttpMessageNotReadableException exception, HttpServletRequest request) {
-        return buildError(
-                HttpStatus.BAD_REQUEST,
-                "VALIDATION_ERROR",
-                "Request validation failed.",
-                request,
-                List.of());
-    }
-
-    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
-    public ResponseEntity<ApiError> handleTypeMismatchException(
-            MethodArgumentTypeMismatchException exception, HttpServletRequest request) {
-        return buildError(
-                HttpStatus.BAD_REQUEST,
-                "VALIDATION_ERROR",
-                "Request validation failed.",
-                request,
-                List.of());
-    }
-
     @ExceptionHandler({
+            HttpMessageNotReadableException.class,
+            MethodArgumentTypeMismatchException.class,
             MissingServletRequestParameterException.class,
             MissingRequestHeaderException.class
     })
-    public ResponseEntity<ApiError> handleMissingRequestValueException(
+    public ResponseEntity<ApiError> handleBadRequestException(
             Exception exception, HttpServletRequest request) {
         return buildError(
                 HttpStatus.BAD_REQUEST,
