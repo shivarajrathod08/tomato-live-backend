@@ -119,6 +119,12 @@ public class OrderStatusService {
         }
 
         if (order.status().equals(targetStatus)) {
+            if (ROLE_RESTAURANT.equals(role) && !RESTAURANT_TARGETS.contains(targetStatus)) {
+                throw forbidden();
+            }
+            if (ROLE_RIDER.equals(role) && !RIDER_TARGETS.contains(targetStatus)) {
+                throw forbidden();
+            }
             return new OrderReadinessResponse(order.id(), order.status(), order.paymentStatus());
         }
 
