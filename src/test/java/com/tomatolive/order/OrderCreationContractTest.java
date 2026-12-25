@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -361,6 +363,40 @@ class OrderCreationContractTest {
                 postOrder(token, "bad-qty-" + quantity, payload),
                 HttpStatus.BAD_REQUEST,
                 "VALIDATION_ERROR");
+    }
+
+    @Test
+    void enforcesMaximumOrderItemQuantityBeforePersistence() throws Exception {
+        String token = signJwt(UUID.randomUUID(), "CUSTOMER");
+        String maxAllowedPayload = """
+                {
+                  "restaurantId": "%s",
+                  "deliveryLatitude": 17.385,
+                  "deliveryLongitude": 78.4867,
+                  "items": [
+                    { "menuItemId": "%s", "quantity": 100 }
+                  ]
+                }
+                """.formatted(RESTAURANT_ID, PIZZA_ITEM_ID);
+        String aboveMaxPayload = """
+                {
+                  "restaurantId": "%s",
+                  "deliveryLatitude": 17.385,
+                  "deliveryLongitude": 78.4867,
+                  "items": [
+                    { "menuItemId": "%s", "quantity": 101 }
+                  ]
+                }
+                """.formatted(RESTAURANT_ID, PIZZA_ITEM_ID);
+
+        assertStandardError(
+                postOrder(token, "above-max-qty", aboveMaxPayload),
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR");
+        verify(orderRepository, never()).insertIfAbsent(any());
+
+        ResponseEntity<String> allowed = postOrder(token, "max-qty", maxAllowedPayload);
+        assertThat(allowed.getStatusCode()).isEqualTo(HttpStatus.CREATED);
     }
 
     @ParameterizedTest
