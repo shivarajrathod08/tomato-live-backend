@@ -217,11 +217,48 @@ class EvaluatorActorBootstrapPostgresIT {
         assertThat(countTable("customers")).isEqualTo(2);
     }
 
+    @Test
+    void createsOneHundredRidersInSingleBootstrapRequestWithIdsTokensAndCapacity() throws Exception {
+        String body = """
+                {"riders":100,"restaurants":0,"customers":0,"near":{"lat":17.385,"lng":78.4867},"rider_capacity":2}
+                """;
+
+        ResponseEntity<String> response = postJson(EVAL_ACTORS_PATH, body, null);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(response.getBody())
+                .doesNotContain(TEST_JWT_SECRET)
+                .doesNotContain("password");
+
+        JsonNode json = objectMapper.readTree(response.getBody());
+        JsonNode riders = json.get("riders");
+        assertThat(riders).hasSize(100);
+        assertThat(json.get("restaurants")).isEmpty();
+        assertThat(json.get("customers")).isEmpty();
+
+        Set<String> riderIds = new HashSet<>();
+        Set<String> userIds = new HashSet<>();
+        Set<String> tokens = new HashSet<>();
+        for (JsonNode rider : riders) {
+            assertThat(riderIds.add(rider.get("id").asText())).isTrue();
+            assertThat(userIds.add(rider.get("user_id").asText())).isTrue();
+            String token = rider.get("token").asText();
+            assertThat(token).isNotBlank();
+            assertThat(tokens.add(token)).isTrue();
+        }
+
+        assertThat(countTable("users")).isEqualTo(100);
+        assertThat(countTable("riders")).isEqualTo(100);
+        Integer validRiderRows = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM riders WHERE capacity = 2 AND available = TRUE AND location_updated_at IS NOT NULL",
+                Integer.class);
+        assertThat(validRiderRows).isEqualTo(100);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "{}",
             "{\"riders\":-1,\"restaurants\":1,\"customers\":1,\"near\":{\"lat\":17.385,\"lng\":78.4867},\"rider_capacity\":2}",
-            "{\"riders\":51,\"restaurants\":1,\"customers\":1,\"near\":{\"lat\":17.385,\"lng\":78.4867},\"rider_capacity\":2}",
+            "{\"riders\":101,\"restaurants\":1,\"customers\":1,\"near\":{\"lat\":17.385,\"lng\":78.4867},\"rider_capacity\":2}",
             "{\"riders\":1,\"restaurants\":-1,\"customers\":1,\"near\":{\"lat\":17.385,\"lng\":78.4867},\"rider_capacity\":2}",
             "{\"riders\":1,\"restaurants\":1,\"customers\":-1,\"near\":{\"lat\":17.385,\"lng\":78.4867},\"rider_capacity\":2}",
             "{\"riders\":1,\"restaurants\":1,\"customers\":1,\"rider_capacity\":2}",
