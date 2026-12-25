@@ -160,6 +160,10 @@ Every variable in `.env.example` binds directly in `src/main/resources/applicati
 | `WORKERS_EXPIRY_POLL_INTERVAL` | Optional (`5s`) | Expired-offer sweep interval. |
 | `WORKERS_RECOVERY_BATCH_SIZE` | Optional (`100`) | Max stranded orders inspected per sweep. |
 | `WORKERS_RECOVERY_POLL_INTERVAL` | Optional (`5s`) | Recovery sweep interval. |
+| `GEMINI_API_KEY` | Optional (empty default) | Gemini API key for `POST /api/support/ask`; absent/blank fails safely with `503 SUPPORT_AI_UNAVAILABLE`. |
+| `SUPPORT_AI_BASE_URL` | Optional (`https://generativelanguage.googleapis.com`) | Gemini REST API base URL. |
+| `SUPPORT_AI_MODEL` | Optional (`gemini-2.0-flash`) | Gemini model name for grounded tool-calling support. |
+| `SUPPORT_AI_TIMEOUT_SECONDS` | Optional (`15`) | Connect and read timeout for Gemini support requests. |
 
 Docker Compose also accepts optional `POSTGRES_DB` (default `tomatolive`) and `APP_PORT` (default `8080`).
 
@@ -278,6 +282,14 @@ All authenticated endpoints require `Authorization: Bearer <jwt>`. Errors use th
 | `GET` | `/api/orders/{id}/track` | Owning `CUSTOMER`, owning `RESTAURANT`, assigned `RIDER`, or `ADMIN` | `200` `text/event-stream` (`X-Accel-Buffering: no`, `Cache-Control: no-cache, no-store, max-age=0, must-revalidate`), named event `order-tracking`: `order_id`, `status`, `rider_id`, `rider_lat`, `rider_lng`, `location_updated_at` (rider fields are `null` until assigned) | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN`, `404 ORDER_NOT_FOUND`, `429 TOO_MANY_SUBSCRIBERS`, `503 SERVICE_SHUTTING_DOWN` |
 
 Order tracking is implemented strictly via SSE (no WebSocket endpoint exists).
+
+### AI Order Support
+
+| Method | Path | Auth / Role | Request | Response | Key Errors |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/api/support/ask` | `CUSTOMER` (owner only) | `{"orderId":"<uuid>","question":"Why is my order late?"}` (`question` max `500` chars) | `200`: `orderId`, `answer`, `delayReason`, `evidence[]`, `etaAvailable` (`false` until ETA is implemented) | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN`, `404 ORDER_NOT_FOUND`, `503 SUPPORT_AI_UNAVAILABLE` |
+
+`POST /api/support/ask` uses Gemini function/tool calling over four read-only order-scoped tools (`getOrderInformation`, `getRiderAssignmentAndLocation`, `getDispatchInformation`, `getDelayClassificationFacts`) paired with deterministic backend delay classification (`NO_RIDER_ASSIGNED`, `DISPATCH_RETRIES`, `RIDER_LOCATION_STALE`, `RESTAURANT_PREPARATION_DELAY`, `PAYMENT_PENDING`, `NO_DELAY_DETECTED`, `INSUFFICIENT_DATA`). Stale rider coordinates (`> 60s`) are omitted. When `GEMINI_API_KEY` is unset or the provider times out/errors, the endpoint returns `503 SUPPORT_AI_UNAVAILABLE` instead of fabricating an answer.
 
 ### Evaluator Actor Bootstrap & Operations
 
