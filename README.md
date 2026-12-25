@@ -160,9 +160,9 @@ Every variable in `.env.example` binds directly in `src/main/resources/applicati
 | `WORKERS_EXPIRY_POLL_INTERVAL` | Optional (`5s`) | Expired-offer sweep interval. |
 | `WORKERS_RECOVERY_BATCH_SIZE` | Optional (`100`) | Max stranded orders inspected per sweep. |
 | `WORKERS_RECOVERY_POLL_INTERVAL` | Optional (`5s`) | Recovery sweep interval. |
-| `GEMINI_API_KEY` | Optional (empty default) | Gemini API key for `POST /api/support/ask`; absent/blank fails safely with `503 SUPPORT_AI_UNAVAILABLE`. |
+| `GEMINI_API_KEY` | Optional (empty default) | Optional for application startup; required for live `POST /api/support/ask` Gemini calls. Configure via the Render dashboard (`sync: false`) — never commit it to Git. When absent/blank, support returns `503 SUPPORT_AI_UNAVAILABLE`. |
 | `SUPPORT_AI_BASE_URL` | Optional (`https://generativelanguage.googleapis.com`) | Gemini REST API base URL. |
-| `SUPPORT_AI_MODEL` | Optional (`gemini-2.0-flash`) | Gemini model name for grounded tool-calling support. |
+| `SUPPORT_AI_MODEL` | Optional (`gemini-3.5-flash-lite`) | Gemini model name for grounded tool-calling support. |
 | `SUPPORT_AI_TIMEOUT_SECONDS` | Optional (`15`) | Connect and read timeout for Gemini support requests. |
 
 Docker Compose also accepts optional `POSTGRES_DB` (default `tomatolive`) and `APP_PORT` (default `8080`).
@@ -171,7 +171,7 @@ Docker Compose also accepts optional `POSTGRES_DB` (default `tomatolive`) and `A
 
 `render.yaml` defines a strictly free-tier Render Blueprint (`plan: free` only) pairing a Docker web service (`tomato-live-backend`) with a private Render Key Value instance (`tomato-live-redis`, `maxmemoryPolicy: noeviction`, `ipAllowList: []`) and an external Neon Free PostgreSQL database:
 
-- **Manual dashboard values required (`sync: false`):** set `DB_URL` to your Neon **direct** (non-pooled) JDBC URL with `?sslmode=require` so Flyway migrations run cleanly, plus `DB_USERNAME`, `DB_PASSWORD`, and `PAYMENT_WEBHOOK_SECRET`. Never commit secrets to the repository.
+- **Manual dashboard values required (`sync: false`):** set `DB_URL` to your Neon **direct** (non-pooled) JDBC URL with `?sslmode=require` so Flyway migrations run cleanly, plus `DB_USERNAME`, `DB_PASSWORD`, and `PAYMENT_WEBHOOK_SECRET`. `GEMINI_API_KEY` is also declared with `sync: false` and is optional for startup (required only for live `POST /api/support/ask` responses; omit to keep support failing closed with `503 SUPPORT_AI_UNAVAILABLE`). Never commit secrets to the repository.
 - **Auto-wired values:** `JWT_SECRET` uses `generateValue: true` (256-bit Base64); `REDIS_HOST` and `REDIS_PORT` bind from `tomato-live-redis` over Render's private network (`REDIS_PASSWORD` stays blank by default); `SERVER_PORT` is omitted so Render's injected `PORT` applies automatically.
 - **Region alignment:** choose the Render region nearest to your existing Neon project when importing the Blueprint (Render defaults to `oregon`). Both Render services must share the same region for private networking.
 - **Free-tier operating constraints:** Render Free Web Services sleep after `15` minutes without inbound traffic (`~1 min` cold start), and Render Free Key Value (`25 MB` RAM, `50` connections, Valkey 8) has no disk persistence. Do **not** add external uptime pingers to keep Render awake 24/7, because active background workers poll PostgreSQL continuously and would prevent Neon's `5`-minute autosuspend (risking exhaustion of Neon's `100` CU-hours/month allowance). After a Key Value restart or wipe, `DispatchStreamConsumer` recreates the stream/group via `MKSTREAM`, and `DispatchWorkerScheduler`'s recovery sweep requeues undispatched `READY` + `SUCCEEDED` orders from PostgreSQL.
@@ -289,7 +289,7 @@ Order tracking is implemented strictly via SSE (no WebSocket endpoint exists).
 | --- | --- | --- | --- | --- | --- |
 | `POST` | `/api/support/ask` | `CUSTOMER` (owner only) | `{"orderId":"<uuid>","question":"Why is my order late?"}` (`question` max `500` chars) | `200`: `orderId`, `answer`, `delayReason`, `evidence[]`, `etaAvailable` (`false` until ETA is implemented) | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN`, `404 ORDER_NOT_FOUND`, `503 SUPPORT_AI_UNAVAILABLE` |
 
-`POST /api/support/ask` uses Gemini function/tool calling over four read-only order-scoped tools (`getOrderInformation`, `getRiderAssignmentAndLocation`, `getDispatchInformation`, `getDelayClassificationFacts`) paired with deterministic backend delay classification (`NO_RIDER_ASSIGNED`, `DISPATCH_RETRIES`, `RIDER_LOCATION_STALE`, `RESTAURANT_PREPARATION_DELAY`, `PAYMENT_PENDING`, `NO_DELAY_DETECTED`, `INSUFFICIENT_DATA`). Stale rider coordinates (`> 60s`) are omitted. When `GEMINI_API_KEY` is unset or the provider times out/errors, the endpoint returns `503 SUPPORT_AI_UNAVAILABLE` instead of fabricating an answer.
+`POST /api/support/ask` uses Gemini function/tool calling over four read-only order-scoped tools (`getOrderInformation`, `getRiderAssignmentAndLocation`, `getDispatchInformation`, `getDelayClassificationFacts`) paired with deterministic backend delay classification (`NO_RIDER_ASSIGNED`, `DISPATCH_RETRIES`, `RIDER_LOCATION_STALE`, `RESTAURANT_PREPARATION_DELAY`, `PAYMENT_PENDING`, `NO_DELAY_DETECTED`, `INSUFFICIENT_DATA`). Stale rider coordinates (`> 60s`) are omitted. When `GEMINI_API_KEY` is unset or the provider times out/errors, the endpoint returns `503 SUPPORT_AI_UNAVAILABLE` instead of fabricating an answer. Automated tests verify this contract against deterministic mocked HTTP responses (including `thoughtSignature` preservation); live Gemini API verification has not yet been performed.
 
 ### Evaluator Actor Bootstrap & Operations
 
