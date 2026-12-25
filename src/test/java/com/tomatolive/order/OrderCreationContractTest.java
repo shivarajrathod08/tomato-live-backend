@@ -34,6 +34,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -402,7 +404,7 @@ class OrderCreationContractTest {
     @Test
     void enforcesMaximumOrderItemCountBeforePersistence() throws Exception {
         String token = signJwt(UUID.randomUUID(), "CUSTOMER");
-        List<MenuItem> generatedMenu = java.util.stream.IntStream.range(0, 51)
+        List<MenuItem> generatedMenu = IntStream.range(0, 51)
                 .mapToObj(index -> new MenuItem(
                         UUID.randomUUID(),
                         RESTAURANT_ID,
@@ -430,7 +432,7 @@ class OrderCreationContractTest {
     private String orderPayloadWithItems(List<MenuItem> menuItems) {
         String itemsJson = menuItems.stream()
                 .map(item -> "{\"menuItemId\":\"%s\",\"quantity\":1}".formatted(item.id()))
-                .collect(java.util.stream.Collectors.joining(","));
+                .collect(Collectors.joining(","));
         return """
                 {
                   "restaurantId": "%s",
