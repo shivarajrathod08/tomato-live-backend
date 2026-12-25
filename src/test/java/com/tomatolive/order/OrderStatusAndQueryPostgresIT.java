@@ -242,6 +242,18 @@ class OrderStatusAndQueryPostgresIT {
     }
 
     @Test
+    void rejectsRestaurantRequestForAlreadyCurrentUnauthorizedStatus() throws Exception {
+        UUID orderId = insertOrder("DELIVERED", "SUCCEEDED");
+        String restToken = signJwt(restaurantUserId, "RESTAURANT");
+
+        assertError(postStatus(orderId, "DELIVERED", restToken), HttpStatus.FORBIDDEN, "FORBIDDEN");
+
+        assertThat(orderStatus(orderId)).isEqualTo("DELIVERED");
+        assertThat(countHistoryRows(orderId)).isZero();
+        assertThat(countOutboxEvents(orderId, "ORDER_READY_FOR_DISPATCH")).isZero();
+    }
+
+    @Test
     void rejectsCrossRestaurantInvalidTransitionAndUnassignedRiderWithoutMutatingOrder() throws Exception {
         UUID orderId = insertOrder("PLACED", "SUCCEEDED");
         String restToken = signJwt(restaurantUserId, "RESTAURANT");
