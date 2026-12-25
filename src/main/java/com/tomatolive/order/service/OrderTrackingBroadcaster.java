@@ -11,6 +11,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.beans.factory.DisposableBean;
+import org.springframework.boot.web.context.WebServerGracefulShutdownLifecycle;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
@@ -19,23 +21,25 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @Service
-public class OrderTrackingBroadcaster implements DisposableBean {
+public class OrderTrackingBroadcaster implements SmartLifecycle, DisposableBean {
 
     private static final String EVENT_NAME = "order-tracking";
     private static final long SSE_TIMEOUT_MILLIS = 300_000L;
     private static final int MAX_SUBSCRIBERS_PER_ORDER = 50;
+    private static final int LIFECYCLE_PHASE = WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE + 1;
 
     private final OrderRepository orderRepository;
     private final ConcurrentHashMap<UUID, CopyOnWriteArrayList<TrackingSseEmitter>> subscribers =
             new ConcurrentHashMap<>();
-    private volatile boolean shuttingDown;
+    private final AtomicBoolean running = new AtomicBoolean();
+    private final AtomicBoolean shuttingDown = new AtomicBoolean();
 
     public OrderTrackingBroadcaster(OrderRepository orderRepository) {
         this.orderRepository = orderRepository;
     }
 
     public SseEmitter subscribe(UUID orderId) {
-        if (shuttingDown) {
+        if (shuttingDown.get()) {
             throw new ApiException(
                     HttpStatus.SERVICE_UNAVAILABLE,
                     "SERVICE_SHUTTING_DOWN",
@@ -46,7 +50,7 @@ public class OrderTrackingBroadcaster implements DisposableBean {
 
         TrackingSseEmitter emitter = new TrackingSseEmitter(SSE_TIMEOUT_MILLIS);
         CopyOnWriteArrayList<TrackingSseEmitter> list = subscribers.compute(orderId, (key, existing) -> {
-            if (shuttingDown) {
+            if (shuttingDown.get()) {
                 throw new ApiException(
                         HttpStatus.SERVICE_UNAVAILABLE,
                         "SERVICE_SHUTTING_DOWN",
@@ -80,7 +84,7 @@ public class OrderTrackingBroadcaster implements DisposableBean {
     }
 
     public void publishAfterCommit(UUID orderId) {
-        if (shuttingDown || !hasSubscribers(orderId)) {
+        if (shuttingDown.get() || !hasSubscribers(orderId)) {
             return;
         }
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -96,7 +100,7 @@ public class OrderTrackingBroadcaster implements DisposableBean {
     }
 
     public void publishRiderLocationAfterCommit(UUID riderId) {
-        if (shuttingDown || subscribers.isEmpty()) {
+        if (shuttingDown.get() || subscribers.isEmpty()) {
             return;
         }
         List<UUID> orderIds = orderRepository.findActiveOrderIdsByRiderId(riderId);
@@ -106,15 +110,58 @@ public class OrderTrackingBroadcaster implements DisposableBean {
     }
 
     public void publishLatest(UUID orderId) {
-        if (shuttingDown || !hasSubscribers(orderId)) {
+        if (shuttingDown.get() || !hasSubscribers(orderId)) {
             return;
         }
         orderRepository.findTrackingSnapshot(orderId).ifPresent(this::publish);
     }
 
     @Override
+    public void start() {
+        if (!shuttingDown.get()) {
+            running.set(true);
+        }
+    }
+
+    @Override
+    public void stop() {
+        shutdown();
+    }
+
+    @Override
+    public void stop(Runnable callback) {
+        try {
+            shutdown();
+        } finally {
+            if (callback != null) {
+                callback.run();
+            }
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running.get();
+    }
+
+    @Override
+    public boolean isAutoStartup() {
+        return true;
+    }
+
+    @Override
+    public int getPhase() {
+        return LIFECYCLE_PHASE;
+    }
+
+    @Override
     public void destroy() {
-        shuttingDown = true;
+        shutdown();
+    }
+
+    private void shutdown() {
+        shuttingDown.set(true);
+        running.set(false);
         List<TrackingSseEmitter> activeEmitters = new ArrayList<>();
         for (UUID orderId : List.copyOf(subscribers.keySet())) {
             CopyOnWriteArrayList<TrackingSseEmitter> list = subscribers.remove(orderId);
@@ -129,7 +176,7 @@ public class OrderTrackingBroadcaster implements DisposableBean {
     }
 
     private void publish(OrderTrackingEvent event) {
-        if (shuttingDown) {
+        if (shuttingDown.get()) {
             return;
         }
         CopyOnWriteArrayList<TrackingSseEmitter> list = subscribers.get(event.orderId());
