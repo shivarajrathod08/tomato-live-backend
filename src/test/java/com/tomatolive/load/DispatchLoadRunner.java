@@ -45,13 +45,15 @@ public final class DispatchLoadRunner {
     private final String webhookSecret;
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
+    private final DispatchRecoveryObserver recoveryObserver;
     private final HttpClient httpClient;
 
     public DispatchLoadRunner(
             DispatchLoadConfig config,
             String webhookSecret,
             JdbcTemplate jdbcTemplate,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            DispatchRecoveryObserver recoveryObserver) {
         validateLoopback(config.baseUrl());
         if (webhookSecret == null || webhookSecret.isBlank()) {
             throw new IllegalArgumentException("webhookSecret must not be blank.");
@@ -60,6 +62,7 @@ public final class DispatchLoadRunner {
         this.webhookSecret = webhookSecret;
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
+        this.recoveryObserver = recoveryObserver == null ? new DispatchRecoveryObserver() : recoveryObserver;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(HTTP_CONNECT_TIMEOUT)
                 .build();
@@ -92,8 +95,6 @@ public final class DispatchLoadRunner {
         Set<UUID> seenOffers = ConcurrentHashMap.newKeySet();
         AtomicInteger failedSubmissions = new AtomicInteger();
         AtomicInteger unresolvedSubmissions = new AtomicInteger();
-        AtomicInteger recoveryAttempts = new AtomicInteger();
-        AtomicInteger initialAcceptedCount = new AtomicInteger();
         AtomicBoolean drainComplete = new AtomicBoolean();
         CountDownLatch submissionsDone = new CountDownLatch(config.orderCount());
         CountDownLatch drainLatch = new CountDownLatch(1);
@@ -103,33 +104,30 @@ public final class DispatchLoadRunner {
         ScheduledExecutorService pacer = Executors.newSingleThreadScheduledExecutor();
         long workloadStartNanos = 0L;
         long workloadDurationMillis = 0L;
+        long drainDurationMillis = 0L;
 
         try {
             refreshAllRiders(riders);
             backgroundScheduler.scheduleWithFixedDelay(
                     () -> refreshAllRiders(riders), 20, 20, TimeUnit.SECONDS);
 
-            AtomicInteger pollCounter = new AtomicInteger();
             backgroundScheduler.scheduleWithFixedDelay(() -> {
                 if (drainComplete.get()) {
                     return;
                 }
-                int cycle = pollCounter.incrementAndGet();
                 pollAndProcessRiders(
                         riders,
                         readyAtNanos,
                         dispatchLatencyRecorded,
                         dispatchLatencies,
                         seenOffers,
-                        acceptedOrders,
-                        initialAcceptedCount);
+                        acceptedOrders);
                 if (submissionsDone.getCount() == 0) {
-                    int remaining = countUndispatchedReadyOrders();
-                    if (remaining == 0) {
+                    DispatchLoadInvariantVerifier.OrderStateSnapshot currentState =
+                            DispatchLoadInvariantVerifier.snapshotOrderStates(jdbcTemplate);
+                    if (DispatchLoadReportCalculator.isDrainComplete(currentState)) {
                         drainComplete.set(true);
                         drainLatch.countDown();
-                    } else if (cycle % 5 == 0) {
-                        recoveryAttempts.incrementAndGet();
                     }
                 }
             }, 500, 500, TimeUnit.MILLISECONDS);
@@ -168,13 +166,17 @@ public final class DispatchLoadRunner {
             }
             workloadDurationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - workloadStartNanos);
 
-            if (countUndispatchedReadyOrders() == 0) {
+            long drainStartNanos = System.nanoTime();
+            DispatchLoadInvariantVerifier.OrderStateSnapshot afterSubmitState =
+                    DispatchLoadInvariantVerifier.snapshotOrderStates(jdbcTemplate);
+            if (DispatchLoadReportCalculator.isDrainComplete(afterSubmitState)) {
                 drainComplete.set(true);
                 drainLatch.countDown();
             } else {
                 drainLatch.await(DRAIN_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                 drainComplete.set(true);
             }
+            drainDurationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - drainStartNanos);
         } finally {
             pacer.shutdownNow();
             orderWorkers.shutdown();
@@ -184,24 +186,25 @@ public final class DispatchLoadRunner {
         }
 
         DispatchLoadInvariantVerifier.InvariantResult invariants = DispatchLoadInvariantVerifier.verify(jdbcTemplate);
+        DispatchLoadInvariantVerifier.OrderStateSnapshot finalState =
+                DispatchLoadInvariantVerifier.snapshotOrderStates(jdbcTemplate);
+        DispatchRecoveryObserver.RecoveryMetrics recoveryMetrics = recoveryObserver.snapshot();
         int dispatchOfferCount = countSql("SELECT COUNT(*) FROM dispatch_offers");
         int acceptedAssignmentCount = countSql("SELECT COUNT(*) FROM dispatch_offers WHERE status = 'ACCEPTED'");
-        int remainingUndispatched = countUndispatchedReadyOrders();
-        int initialCapacity = config.totalInitialRiderCapacity();
-        int successfulRecoveries = Math.max(0, acceptedAssignmentCount - Math.min(acceptedAssignmentCount, initialCapacity));
 
         DispatchLoadReport report = DispatchLoadReportCalculator.calculate(
                 config.orderCount(),
                 successfulOrderIds,
                 failedSubmissions.get(),
+                unresolvedSubmissions.get(),
                 workloadDurationMillis,
+                drainDurationMillis,
                 orderCreationLatencies,
                 dispatchLatencies,
                 dispatchOfferCount,
                 acceptedAssignmentCount,
-                remainingUndispatched,
-                recoveryAttempts.get(),
-                successfulRecoveries,
+                finalState,
+                recoveryMetrics,
                 invariants);
 
         LoadRunOutcome outcome = new LoadRunOutcome(
@@ -210,7 +213,7 @@ public final class DispatchLoadRunner {
                 invariants.conflictingPendingOffers(),
                 invariants.duplicatePendingOrderRiderPairs(),
                 invariants.cancelledOrdersDispatched(),
-                report.invariantsPassed() && unresolvedSubmissions.get() == 0);
+                report.overallPassed());
 
         Files.createDirectories(reportPath.getParent());
         objectMapper.writerWithDefaultPrettyPrinter().writeValue(reportPath.toFile(), outcome);
@@ -278,8 +281,7 @@ public final class DispatchLoadRunner {
             Set<UUID> dispatchLatencyRecorded,
             List<Long> dispatchLatencies,
             Set<UUID> seenOffers,
-            Set<UUID> acceptedOrders,
-            AtomicInteger initialAcceptedCount) {
+            Set<UUID> acceptedOrders) {
         for (Actor rider : riders) {
             try {
                 HttpResponse<String> offersResp = sendJson(
@@ -308,7 +310,6 @@ public final class DispatchLoadRunner {
                             null);
                     if (acceptResp.statusCode() == 200) {
                         acceptedOrders.add(orderId);
-                        initialAcceptedCount.incrementAndGet();
                         sendJson("POST", "/api/orders/" + orderId + "/status",
                                 "{\"status\":\"PICKED_UP\"}", rider.token(), null);
                         sendJson("POST", "/api/orders/" + orderId + "/status",
@@ -441,14 +442,6 @@ public final class DispatchLoadRunner {
         } catch (Exception exception) {
             throw new IllegalStateException("Failed to sign webhook request.");
         }
-    }
-
-    private int countUndispatchedReadyOrders() {
-        return countSql(
-                "SELECT COUNT(*) FROM orders o "
-                        + "WHERE o.status = 'READY' AND o.payment_status = 'SUCCEEDED' "
-                        + "AND NOT EXISTS (SELECT 1 FROM rider_assignments a WHERE a.order_id = o.id AND a.status = 'ACTIVE') "
-                        + "AND NOT EXISTS (SELECT 1 FROM dispatch_offers d WHERE d.order_id = o.id AND d.status = 'PENDING')");
     }
 
     private int countSql(String sql) {

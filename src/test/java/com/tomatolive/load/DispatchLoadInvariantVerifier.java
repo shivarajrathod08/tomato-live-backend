@@ -108,9 +108,51 @@ public final class DispatchLoadInvariantVerifier {
                 failedInvariants);
     }
 
+    public static OrderStateSnapshot snapshotOrderStates(JdbcTemplate jdbcTemplate) {
+        int ordersCreated = count(jdbcTemplate, "SELECT COUNT(*) FROM orders");
+        int readyPaidOrders = count(jdbcTemplate,
+                "SELECT COUNT(*) FROM orders WHERE status = 'READY' AND payment_status = 'SUCCEEDED'");
+        int ordersWithoutOffers = count(jdbcTemplate,
+                "SELECT COUNT(*) FROM orders o "
+                        + "WHERE NOT EXISTS (SELECT 1 FROM dispatch_offers d WHERE d.order_id = o.id)");
+        int pendingOffers = count(jdbcTemplate,
+                "SELECT COUNT(*) FROM dispatch_offers WHERE status = 'PENDING'");
+        int activeAssignments = count(jdbcTemplate,
+                "SELECT COUNT(*) FROM rider_assignments WHERE status = 'ACTIVE'");
+        int deliveredOrders = count(jdbcTemplate,
+                "SELECT COUNT(*) FROM orders WHERE status = 'DELIVERED'");
+        int cancelledOrders = count(jdbcTemplate,
+                "SELECT COUNT(*) FROM orders WHERE status = 'CANCELLED'");
+        int remainingUndispatchedOrders = count(jdbcTemplate,
+                "SELECT COUNT(*) FROM orders o "
+                        + "WHERE o.status = 'READY' AND o.payment_status = 'SUCCEEDED' "
+                        + "AND NOT EXISTS (SELECT 1 FROM rider_assignments a WHERE a.order_id = o.id AND a.status = 'ACTIVE') "
+                        + "AND NOT EXISTS (SELECT 1 FROM dispatch_offers d WHERE d.order_id = o.id AND d.status = 'PENDING')");
+        return new OrderStateSnapshot(
+                ordersCreated,
+                readyPaidOrders,
+                ordersWithoutOffers,
+                pendingOffers,
+                activeAssignments,
+                deliveredOrders,
+                cancelledOrders,
+                remainingUndispatchedOrders);
+    }
+
     private static int count(JdbcTemplate jdbcTemplate, String sql) {
         Integer result = jdbcTemplate.queryForObject(sql, Integer.class);
         return result == null ? 0 : result;
+    }
+
+    public record OrderStateSnapshot(
+            int ordersCreated,
+            int readyPaidOrders,
+            int ordersWithoutOffers,
+            int pendingOffers,
+            int activeAssignments,
+            int deliveredOrders,
+            int cancelledOrders,
+            int remainingUndispatchedOrders) {
     }
 
     public record ActiveAssignmentRow(UUID orderId, UUID riderId) {

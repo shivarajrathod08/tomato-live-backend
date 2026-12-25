@@ -35,27 +35,42 @@ public final class DispatchLoadReportCalculator {
         return BigDecimal.valueOf(raw).setScale(3, RoundingMode.HALF_UP).doubleValue();
     }
 
+    public static boolean isDrainComplete(DispatchLoadInvariantVerifier.OrderStateSnapshot state) {
+        return state.remainingUndispatchedOrders() == 0
+                && state.pendingOffers() == 0
+                && state.activeAssignments() == 0;
+    }
+
     public static DispatchLoadReport calculate(
             int requestedOrders,
             List<UUID> successfulOrderIds,
             int failedSubmissions,
+            int unresolvedSubmissions,
             long durationMillis,
+            long drainDurationMillis,
             List<Long> orderCreationLatenciesMillis,
             List<Long> dispatchLatenciesMillis,
             int dispatchOfferCount,
             int acceptedAssignmentCount,
-            int remainingUndispatchedOrders,
-            int recoveryAttempts,
-            int successfulRecoveries,
+            DispatchLoadInvariantVerifier.OrderStateSnapshot state,
+            DispatchRecoveryObserver.RecoveryMetrics recovery,
             DispatchLoadInvariantVerifier.InvariantResult invariants) {
         int successfulSubmissions = successfulOrderIds == null ? 0 : successfulOrderIds.size();
         int uniqueOrderIds = successfulOrderIds == null ? 0 : new HashSet<>(successfulOrderIds).size();
         int completedSubmissions = successfulSubmissions + failedSubmissions;
+        boolean drainComplete = isDrainComplete(state);
+        boolean overallPassed = invariants.passed()
+                && unresolvedSubmissions == 0
+                && failedSubmissions == 0
+                && completedSubmissions == requestedOrders
+                && drainComplete;
+
         return new DispatchLoadReport(
                 requestedOrders,
                 completedSubmissions,
                 successfulSubmissions,
                 failedSubmissions,
+                unresolvedSubmissions,
                 uniqueOrderIds,
                 durationMillis,
                 throughputOrdersPerSecond(successfulSubmissions, durationMillis),
@@ -67,11 +82,24 @@ public final class DispatchLoadReportCalculator {
                 percentileNearestRank(dispatchLatenciesMillis, 99.0),
                 dispatchOfferCount,
                 acceptedAssignmentCount,
-                Math.max(0, remainingUndispatchedOrders),
-                recoveryAttempts,
-                successfulRecoveries,
+                state.pendingOffers(),
+                state.activeAssignments(),
+                state.deliveredOrders(),
+                state.ordersWithoutOffers(),
+                state.readyPaidOrders(),
+                state.cancelledOrders(),
+                state.remainingUndispatchedOrders(),
+                recovery.recoveryCyclesObserved(),
+                recovery.actualRecoveryOffersCreated(),
+                recovery.recoveryCyclesObserved(),
+                recovery.recoveryCandidatesExamined(),
+                recovery.actualRecoveryOffersCreated(),
+                recovery.recoveryFailures(),
+                drainDurationMillis,
+                drainComplete,
                 invariants.duplicateActiveAssignments(),
                 invariants.riderCapacityViolations(),
-                invariants.failedInvariants());
+                invariants.failedInvariants(),
+                overallPassed);
     }
 }

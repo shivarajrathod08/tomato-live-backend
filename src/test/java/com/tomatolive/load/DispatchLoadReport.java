@@ -5,6 +5,7 @@ public record DispatchLoadReport(
         int completedSubmissions,
         int successfulSubmissions,
         int failedSubmissions,
+        int unresolvedSubmissions,
         int uniqueOrderIds,
         long durationMillis,
         double throughputOrdersPerSecond,
@@ -16,12 +17,25 @@ public record DispatchLoadReport(
         long dispatchLatencyP99Millis,
         int dispatchOfferCount,
         int acceptedAssignmentCount,
+        int pendingOffersAtReport,
+        int activeAssignmentsAtReport,
+        int deliveredOrders,
+        int ordersWithoutOffers,
+        int readyPaidOrders,
+        int cancelledOrders,
         int remainingUndispatchedOrders,
         int recoveryAttempts,
         int successfulRecoveries,
+        int recoveryCyclesObserved,
+        int recoveryCandidatesExamined,
+        int actualRecoveryOffersCreated,
+        int recoveryFailures,
+        long drainDurationMillis,
+        boolean drainComplete,
         int duplicateActiveAssignments,
         int riderCapacityViolations,
-        int failedInvariants) {
+        int failedInvariants,
+        boolean overallPassed) {
 
     public boolean invariantsPassed() {
         return duplicateActiveAssignments == 0
