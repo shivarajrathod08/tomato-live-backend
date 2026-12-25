@@ -7,6 +7,7 @@ import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.UUID;
 
@@ -23,6 +24,7 @@ public record CreateOrderRequest(
         @DecimalMax(value = "180.0", message = "must be between -180 and 180")
         Double deliveryLongitude,
         @NotEmpty(message = "must not be empty")
+        @Size(max = 50, message = "must not exceed 50 items")
         @Valid
         List<CreateOrderItemRequest> items) {
 
