@@ -16,6 +16,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -82,6 +83,17 @@ public class GlobalExceptionHandler {
                 HttpStatus.FORBIDDEN,
                 "FORBIDDEN",
                 "Access denied.",
+                request,
+                List.of());
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiError> handleNoResourceFoundException(
+            NoResourceFoundException exception, HttpServletRequest request) {
+        return buildError(
+                HttpStatus.NOT_FOUND,
+                "NOT_FOUND",
+                "Resource not found.",
                 request,
                 List.of());
     }
