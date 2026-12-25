@@ -150,6 +150,25 @@ class GlobalExceptionHandlerTest {
                 .andExpect(jsonPath("$.details").isEmpty());
     }
 
+    @Test
+    void returnsStandardizedUnsupportedMediaTypeForWrongContentType() throws Exception {
+        MockMvc mockMvc = buildMockMvc();
+
+        mockMvc.perform(post("/api/test/validate")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("plain text"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.timestamp").value("2026-12-21T10:00:00Z"))
+                .andExpect(jsonPath("$.status").value(415))
+                .andExpect(jsonPath("$.error").value("UNSUPPORTED_MEDIA_TYPE"))
+                .andExpect(jsonPath("$.message").value("Unsupported media type."))
+                .andExpect(jsonPath("$.path").value("/api/test/validate"))
+                .andExpect(jsonPath("$.code").value("UNSUPPORTED_MEDIA_TYPE"))
+                .andExpect(jsonPath("$.details").isArray())
+                .andExpect(jsonPath("$.details").isEmpty());
+    }
+
     private MockMvc buildMockMvc() {
         return MockMvcBuilders.standaloneSetup(new FailingController())
                 .setControllerAdvice(new GlobalExceptionHandler(FIXED_CLOCK))
