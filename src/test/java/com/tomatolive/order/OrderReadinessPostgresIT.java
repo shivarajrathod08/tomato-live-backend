@@ -165,8 +165,22 @@ class OrderReadinessPostgresIT {
     }
 
     @Test
-    void transitionsPlacedPaidOrderToReadyAndCreatesSingleDispatchOutboxEvent() throws Exception {
+    void rejectsDirectPlacedPaidOrderToReadyTransition() throws Exception {
         UUID orderId = insertOrder("PLACED", "SUCCEEDED", "ready-paid-1");
+
+        ResponseEntity<String> response = postReady(orderId, signJwt(restaurantUserId, "RESTAURANT"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        JsonNode json = objectMapper.readTree(response.getBody());
+        assertThat(json.get("code").asText()).isEqualTo("INVALID_ORDER_TRANSITION");
+        assertThat(orderStatus(orderId)).isEqualTo("PLACED");
+        assertThat(countReadyHistory(orderId)).isZero();
+        assertThat(countOutboxByType(DISPATCH_EVENT_TYPE)).isZero();
+    }
+
+    @Test
+    void transitionsAcceptedPaidOrderToReadyAndCreatesSingleDispatchOutboxEvent() throws Exception {
+        UUID orderId = insertOrder("ACCEPTED", "SUCCEEDED", "ready-accepted-paid-1");
 
         ResponseEntity<String> response = postReady(orderId, signJwt(restaurantUserId, "RESTAURANT"));
 
@@ -175,15 +189,13 @@ class OrderReadinessPostgresIT {
         assertThat(json.get("orderId").asText()).isEqualTo(orderId.toString());
         assertThat(json.get("status").asText()).isEqualTo("READY");
         assertThat(json.get("paymentStatus").asText()).isEqualTo("SUCCEEDED");
-
         assertThat(orderStatus(orderId)).isEqualTo("READY");
         Map<String, Object> historyRow = jdbcTemplate.queryForMap(
                 "SELECT from_status, to_status, changed_by_user_id FROM order_status_history "
                         + "WHERE order_id = ? AND to_status = 'READY'",
                 orderId);
-        assertThat(historyRow.get("from_status")).isEqualTo("PLACED");
+        assertThat(historyRow.get("from_status")).isEqualTo("ACCEPTED");
         assertThat(historyRow.get("changed_by_user_id")).isEqualTo(restaurantUserId);
-
         assertThat(countOutboxByType(DISPATCH_EVENT_TYPE)).isEqualTo(1);
         Map<String, Object> outboxRow = jdbcTemplate.queryForMap(
                 "SELECT aggregate_type, aggregate_id, event_type, payload::text AS payload, "
@@ -194,27 +206,9 @@ class OrderReadinessPostgresIT {
         assertThat(outboxRow.get("status")).isEqualTo("PENDING");
         assertThat(outboxRow.get("attempts")).isEqualTo(0);
         assertThat(outboxRow.get("published_at")).isNull();
-
         JsonNode payload = objectMapper.readTree((String) outboxRow.get("payload"));
         assertThat(payload.get("orderId").asText()).isEqualTo(orderId.toString());
         assertThat(payload.get("restaurantId").asText()).isEqualTo(restaurantId.toString());
-    }
-
-    @Test
-    void transitionsAcceptedPaidOrderToReadyAndCreatesSingleDispatchOutboxEvent() {
-        UUID orderId = insertOrder("ACCEPTED", "SUCCEEDED", "ready-accepted-paid-1");
-
-        ResponseEntity<String> response = postReady(orderId, signJwt(restaurantUserId, "RESTAURANT"));
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(orderStatus(orderId)).isEqualTo("READY");
-        Map<String, Object> historyRow = jdbcTemplate.queryForMap(
-                "SELECT from_status, to_status, changed_by_user_id FROM order_status_history "
-                        + "WHERE order_id = ? AND to_status = 'READY'",
-                orderId);
-        assertThat(historyRow.get("from_status")).isEqualTo("ACCEPTED");
-        assertThat(historyRow.get("changed_by_user_id")).isEqualTo(restaurantUserId);
-        assertThat(countOutboxByType(DISPATCH_EVENT_TYPE)).isEqualTo(1);
     }
 
     @Test
@@ -229,59 +223,59 @@ class OrderReadinessPostgresIT {
     }
 
     @Test
-    void transitionsPlacedOrderToReadyWithoutDispatchEventWhenPaymentIsPending() {
+    void rejectsDirectPlacedOrderToReadyWhenPaymentIsPending() {
         UUID orderId = insertOrder("PLACED", "PENDING", "ready-pending-1");
 
         ResponseEntity<String> response = postReady(orderId, signJwt(restaurantUserId, "RESTAURANT"));
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(orderStatus(orderId)).isEqualTo("READY");
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(orderStatus(orderId)).isEqualTo("PLACED");
         assertThat(countOutboxByType(DISPATCH_EVENT_TYPE)).isZero();
     }
 
     @Test
-    void transitionsPlacedOrderToReadyWithoutDispatchEventWhenPaymentIsFailed() {
+    void rejectsDirectPlacedOrderToReadyWhenPaymentIsFailed() {
         UUID orderId = insertOrder("PLACED", "FAILED", "ready-failed-1");
 
         ResponseEntity<String> response = postReady(orderId, signJwt(restaurantUserId, "RESTAURANT"));
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(orderStatus(orderId)).isEqualTo("READY");
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(orderStatus(orderId)).isEqualTo("PLACED");
         assertThat(countOutboxByType(DISPATCH_EVENT_TYPE)).isZero();
     }
 
     @Test
     void rejectsCustomerAndRiderRolesWithForbidden() {
-        UUID orderId = insertOrder("PLACED", "SUCCEEDED", "ready-rbac-1");
+        UUID orderId = insertOrder("ACCEPTED", "SUCCEEDED", "ready-rbac-1");
 
         ResponseEntity<String> customerResponse = postReady(orderId, signJwt(customerUserId, "CUSTOMER"));
         ResponseEntity<String> riderResponse = postReady(orderId, signJwt(riderUserId, "RIDER"));
 
         assertThat(customerResponse.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(riderResponse.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
-        assertThat(orderStatus(orderId)).isEqualTo("PLACED");
+        assertThat(orderStatus(orderId)).isEqualTo("ACCEPTED");
         assertThat(countOutboxByType(DISPATCH_EVENT_TYPE)).isZero();
     }
 
     @Test
     void rejectsUnauthenticatedRequestWithUnauthorized() {
-        UUID orderId = insertOrder("PLACED", "SUCCEEDED", "ready-unauth-1");
+        UUID orderId = insertOrder("ACCEPTED", "SUCCEEDED", "ready-unauth-1");
 
         ResponseEntity<String> response = postReady(orderId, null);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
-        assertThat(orderStatus(orderId)).isEqualTo("PLACED");
+        assertThat(orderStatus(orderId)).isEqualTo("ACCEPTED");
         assertThat(countOutboxByType(DISPATCH_EVENT_TYPE)).isZero();
     }
 
     @Test
     void rejectsOtherRestaurantUserWithForbiddenAndDoesNotModifyOrder() {
-        UUID orderId = insertOrder("PLACED", "SUCCEEDED", "ready-owner-1");
+        UUID orderId = insertOrder("ACCEPTED", "SUCCEEDED", "ready-owner-1");
 
         ResponseEntity<String> response = postReady(orderId, signJwt(otherRestaurantUserId, "RESTAURANT"));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
-        assertThat(orderStatus(orderId)).isEqualTo("PLACED");
+        assertThat(orderStatus(orderId)).isEqualTo("ACCEPTED");
         assertThat(countOutboxByType(DISPATCH_EVENT_TYPE)).isZero();
     }
 
@@ -307,7 +301,7 @@ class OrderReadinessPostgresIT {
 
     @Test
     void treatsRepeatedReadyRequestAsIdempotentWithoutDuplicateEventsOrHistory() {
-        UUID orderId = insertOrder("PLACED", "SUCCEEDED", "ready-idem-1");
+        UUID orderId = insertOrder("ACCEPTED", "SUCCEEDED", "ready-idem-1");
         String token = signJwt(restaurantUserId, "RESTAURANT");
 
         assertThat(postReady(orderId, token).getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -320,7 +314,7 @@ class OrderReadinessPostgresIT {
 
     @Test
     void producesAtMostOneDispatchEventForConcurrentReadyRequests() throws Exception {
-        UUID orderId = insertOrder("PLACED", "SUCCEEDED", "ready-conc-1");
+        UUID orderId = insertOrder("ACCEPTED", "SUCCEEDED", "ready-conc-1");
         String token = signJwt(restaurantUserId, "RESTAURANT");
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
@@ -351,7 +345,7 @@ class OrderReadinessPostgresIT {
 
     @Test
     void rollsBackOrderStatusAndHistoryWhenDispatchOutboxInsertFails() {
-        UUID orderId = insertOrder("PLACED", "SUCCEEDED", "ready-rb-1");
+        UUID orderId = insertOrder("ACCEPTED", "SUCCEEDED", "ready-rb-1");
         String sequenceName = "seq_ready_outbox_trigger_test";
         jdbcTemplate.execute("DROP SEQUENCE IF EXISTS " + sequenceName);
         jdbcTemplate.execute("CREATE SEQUENCE " + sequenceName + " START 1");
@@ -386,14 +380,14 @@ class OrderReadinessPostgresIT {
             jdbcTemplate.execute("DROP SEQUENCE IF EXISTS " + sequenceName);
         }
 
-        assertThat(orderStatus(orderId)).isEqualTo("PLACED");
+        assertThat(orderStatus(orderId)).isEqualTo("ACCEPTED");
         assertThat(countReadyHistory(orderId)).isZero();
         assertThat(countOutboxByType(DISPATCH_EVENT_TYPE)).isZero();
     }
 
     @Test
     void emitsDispatchOutboxEventWhenPaymentSucceedsAfterOrderAlreadyReady() {
-        UUID orderId = insertOrder("PLACED", "PENDING", "ready-then-pay-1");
+        UUID orderId = insertOrder("ACCEPTED", "PENDING", "ready-then-pay-1");
 
         ResponseEntity<String> readyResponse = postReady(orderId, signJwt(restaurantUserId, "RESTAURANT"));
         assertThat(readyResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -418,7 +412,7 @@ class OrderReadinessPostgresIT {
 
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             for (int round = 0; round < 5; round++) {
-                UUID orderId = insertOrder("PLACED", "PENDING", "ready-pay-race-" + round);
+                UUID orderId = insertOrder("ACCEPTED", "PENDING", "ready-pay-race-" + round);
                 byte[] webhookBody = """
                         {"eventId":"evt_race_ready_%d","eventType":"payment.succeeded","orderId":"%s","providerReference":"pay_race_ready_%d","amount":448.25,"currency":"INR"}
                         """.formatted(round, orderId, round).getBytes(StandardCharsets.UTF_8);

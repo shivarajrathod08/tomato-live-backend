@@ -257,6 +257,14 @@ class OrderTrackingSsePostgresIT {
             assertThat(objectMapper.readTree(subA2.nextEvent().data()).get("status").asText()).isEqualTo("PLACED");
             assertThat(objectMapper.readTree(subB.nextEvent().data()).get("status").asText()).isEqualTo("PLACED");
 
+            CompletableFuture<SseEvent> a1AcceptFuture = subA1.nextEventAsync();
+            CompletableFuture<SseEvent> a2AcceptFuture = subA2.nextEventAsync();
+            assertThat(postStatus(orderA, "ACCEPTED", restToken).getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(objectMapper.readTree(a1AcceptFuture.get(10, TimeUnit.SECONDS).data()).get("status").asText())
+                    .isEqualTo("ACCEPTED");
+            assertThat(objectMapper.readTree(a2AcceptFuture.get(10, TimeUnit.SECONDS).data()).get("status").asText())
+                    .isEqualTo("ACCEPTED");
+
             CompletableFuture<SseEvent> a1ReadyFuture = subA1.nextEventAsync();
             CompletableFuture<SseEvent> a2ReadyFuture = subA2.nextEventAsync();
             assertThat(postStatus(orderA, "READY", restToken).getStatusCode()).isEqualTo(HttpStatus.OK);

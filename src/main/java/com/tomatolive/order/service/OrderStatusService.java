@@ -44,7 +44,7 @@ public class OrderStatusService {
     private static final String OUTBOX_EVENT_READY_FOR_DISPATCH = "ORDER_READY_FOR_DISPATCH";
 
     private static final Map<String, Set<String>> VALID_TRANSITIONS = Map.of(
-            STATUS_PLACED, Set.of(STATUS_ACCEPTED, STATUS_READY, STATUS_CANCELLED),
+            STATUS_PLACED, Set.of(STATUS_ACCEPTED, STATUS_CANCELLED),
             STATUS_ACCEPTED, Set.of(STATUS_READY, STATUS_CANCELLED),
             STATUS_READY, Set.of(STATUS_PICKED_UP),
             STATUS_PICKED_UP, Set.of(STATUS_DELIVERED),
@@ -120,6 +120,7 @@ public class OrderStatusService {
 
         if (order.status().equals(targetStatus)) {
             requireRoleCanRequestStatus(role, targetStatus);
+            requirePaymentSucceededForAccept(targetStatus, order.paymentStatus());
             return new OrderReadinessResponse(order.id(), order.status(), order.paymentStatus());
         }
 
@@ -132,6 +133,7 @@ public class OrderStatusService {
         }
 
         requireRoleCanRequestStatus(role, targetStatus);
+        requirePaymentSucceededForAccept(targetStatus, order.paymentStatus());
 
         OffsetDateTime now = OffsetDateTime.now(clock);
         int updated = orderRepository.updateStatus(order.id(), targetStatus, now);
@@ -243,6 +245,15 @@ public class OrderStatusService {
         }
         if (ROLE_RIDER.equals(role) && !RIDER_TARGETS.contains(targetStatus)) {
             throw forbidden();
+        }
+    }
+
+    private void requirePaymentSucceededForAccept(String targetStatus, String paymentStatus) {
+        if (STATUS_ACCEPTED.equals(targetStatus) && !PAYMENT_SUCCEEDED.equals(paymentStatus)) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_REQUIRED",
+                    "Order cannot be accepted before payment succeeds.");
         }
     }
 

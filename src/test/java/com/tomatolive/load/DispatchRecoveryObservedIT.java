@@ -208,6 +208,9 @@ class DispatchRecoveryObservedIT {
                 "/api/payments/webhook", HttpMethod.POST, new HttpEntity<>(webhookBody, webhookHeaders), String.class)
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(exchangeJson(
+                HttpMethod.POST, "/api/orders/" + orderId + "/status", "{\"status\":\"ACCEPTED\"}", restaurantToken, null)
+                .getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(exchangeJson(
                 HttpMethod.POST, "/api/orders/" + orderId + "/status", "{\"status\":\"READY\"}", restaurantToken, null)
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
         return orderId;

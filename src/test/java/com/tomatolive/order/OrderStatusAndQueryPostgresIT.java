@@ -215,13 +215,16 @@ class OrderStatusAndQueryPostgresIT {
         String restToken = signJwt(restaurantUserId, "RESTAURANT");
 
         UUID paymentFirstOrder = insertOrder("PLACED", "PENDING");
+        assertError(postStatus(paymentFirstOrder, "ACCEPTED", restToken), HttpStatus.CONFLICT, "PAYMENT_REQUIRED");
+        assertError(postStatus(paymentFirstOrder, "READY", restToken), HttpStatus.CONFLICT, "INVALID_ORDER_TRANSITION");
         assertThat(sendPaymentSucceededWebhook(paymentFirstOrder, "evt_pf_1").getStatusCode())
                 .isEqualTo(HttpStatus.OK);
         assertThat(countOutboxEvents(paymentFirstOrder, "ORDER_READY_FOR_DISPATCH")).isZero();
+        assertOkJson(postStatus(paymentFirstOrder, "ACCEPTED", restToken));
         assertOkJson(postStatus(paymentFirstOrder, "READY", restToken));
         assertThat(countOutboxEvents(paymentFirstOrder, "ORDER_READY_FOR_DISPATCH")).isEqualTo(1);
 
-        UUID readyFirstOrder = insertOrder("PLACED", "PENDING");
+        UUID readyFirstOrder = insertOrder("ACCEPTED", "PENDING");
         assertOkJson(postStatus(readyFirstOrder, "READY", restToken));
         assertThat(countOutboxEvents(readyFirstOrder, "ORDER_READY_FOR_DISPATCH")).isZero();
         assertThat(sendPaymentSucceededWebhook(readyFirstOrder, "evt_rf_1").getStatusCode())
@@ -231,7 +234,7 @@ class OrderStatusAndQueryPostgresIT {
 
     @Test
     void treatsRepeatedStatusRequestAsIdempotentWithoutDuplicateHistoryOrOutbox() throws Exception {
-        UUID orderId = insertOrder("PLACED", "SUCCEEDED");
+        UUID orderId = insertOrder("ACCEPTED", "SUCCEEDED");
         String restToken = signJwt(restaurantUserId, "RESTAURANT");
 
         assertOkJson(postStatus(orderId, "READY", restToken));
@@ -261,6 +264,7 @@ class OrderStatusAndQueryPostgresIT {
         String riderToken = signJwt(riderUserId, "RIDER");
 
         assertError(postStatus(orderId, "READY", otherRestToken), HttpStatus.FORBIDDEN, "FORBIDDEN");
+        assertError(postStatus(orderId, "READY", restToken), HttpStatus.CONFLICT, "INVALID_ORDER_TRANSITION");
         assertError(postStatus(orderId, "DELIVERED", restToken), HttpStatus.CONFLICT, "INVALID_ORDER_TRANSITION");
         assertError(postStatus(orderId, "PICKED_UP", riderToken), HttpStatus.FORBIDDEN, "FORBIDDEN");
         assertError(postStatus(UUID.randomUUID(), "READY", restToken), HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND");
@@ -304,7 +308,7 @@ class OrderStatusAndQueryPostgresIT {
 
     @Test
     void serializesConcurrentStatusTransitionsWithoutDuplicateHistoryOrOutbox() throws Exception {
-        UUID orderId = insertOrder("PLACED", "SUCCEEDED");
+        UUID orderId = insertOrder("ACCEPTED", "SUCCEEDED");
         String restToken = signJwt(restaurantUserId, "RESTAURANT");
 
         CountDownLatch ready = new CountDownLatch(2);

@@ -387,6 +387,12 @@ public final class DispatchLoadRunner {
                 return;
             }
 
+            HttpResponse<String> acceptResp = sendJson(
+                    "POST", "/api/orders/" + orderId + "/status",
+                    "{\"status\":\"ACCEPTED\"}", restaurant.token(), null);
+            if (acceptResp.statusCode() != 200) {
+                return;
+            }
             HttpResponse<String> readyResp = sendJson(
                     "POST", "/api/orders/" + orderId + "/status",
                     "{\"status\":\"READY\"}", restaurant.token(), null);

@@ -180,6 +180,14 @@ class EvaluatorJourneyPostgresIT {
         try (SseSubscription sub = openStream(orderId, customerToken)) {
             assertThat(objectMapper.readTree(sub.nextEventData()).get("status").asText()).isEqualTo("PLACED");
 
+            CompletableFuture<String> acceptedEvent = sub.nextEventDataAsync();
+            ResponseEntity<String> acceptOrderResp = exchangeJson(
+                    HttpMethod.POST, "/api/orders/" + orderId + "/status", "{\"status\":\"ACCEPTED\"}",
+                    restaurantToken, null);
+            assertThat(acceptOrderResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(objectMapper.readTree(acceptedEvent.get(10, TimeUnit.SECONDS)).get("status").asText())
+                    .isEqualTo("ACCEPTED");
+
             CompletableFuture<String> readyEvent = sub.nextEventDataAsync();
             ResponseEntity<String> readyResp = exchangeJson(
                     HttpMethod.POST, "/api/orders/" + orderId + "/status", "{\"status\":\"READY\"}",
