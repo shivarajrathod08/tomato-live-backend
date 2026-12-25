@@ -195,8 +195,8 @@ class DispatchRecoveryObservedIT {
                 HttpMethod.POST, "/api/orders", orderBody, customerToken, "obs-" + UUID.randomUUID());
         assertThat(orderResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         JsonNode orderJson = objectMapper.readTree(orderResp.getBody());
-        UUID orderId = UUID.fromString(orderJson.get("orderId").asText());
-        BigDecimal totalAmount = new BigDecimal(orderJson.get("totalAmount").asText());
+        UUID orderId = UUID.fromString(orderJson.get("id").asText());
+        BigDecimal totalAmount = new BigDecimal(orderJson.get("total").asText());
 
         byte[] webhookBody = ("""
                 {"id":"evt_obs_%s","type":"payment.succeeded","data":{"order_id":"%s","amount":%s}}

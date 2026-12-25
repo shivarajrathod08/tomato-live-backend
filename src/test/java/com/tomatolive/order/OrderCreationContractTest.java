@@ -160,13 +160,15 @@ class OrderCreationContractTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         JsonNode json = objectMapper.readTree(response.getBody());
-        assertThat(UUID.fromString(json.get("orderId").asText())).isNotNull();
+        assertThat(UUID.fromString(json.get("id").asText())).isNotNull();
+        assertThat(json.has("orderId")).isFalse();
         assertThat(UUID.fromString(json.get("customerId").asText())).isNotNull();
         assertThat(json.get("restaurantId").asText()).isEqualTo(RESTAURANT_ID.toString());
         assertThat(json.get("status").asText()).isEqualTo("PLACED");
         assertThat(json.get("paymentStatus").asText()).isEqualTo("PENDING");
-        assertThat(new BigDecimal(json.get("totalAmount").asText()))
+        assertThat(new BigDecimal(json.get("total").asText()))
                 .isEqualByComparingTo("448.25");
+        assertThat(json.has("totalAmount")).isFalse();
         assertThat(json.get("deliveryLatitude").asDouble()).isEqualTo(17.385);
         assertThat(json.get("deliveryLongitude").asDouble()).isEqualTo(78.4867);
         assertThat(Instant.parse(json.get("createdAt").asText())).isEqualTo(FIXED_INSTANT);
@@ -261,8 +263,9 @@ class OrderCreationContractTest {
         assertThat(json.get("customerId").asText()).isNotEqualTo(spoofedCustomerId.toString());
         assertThat(json.get("status").asText()).isEqualTo("PLACED");
         assertThat(json.get("paymentStatus").asText()).isEqualTo("PENDING");
-        assertThat(new BigDecimal(json.get("totalAmount").asText()))
+        assertThat(new BigDecimal(json.get("total").asText()))
                 .isEqualByComparingTo("448.25");
+        assertThat(json.has("totalAmount")).isFalse();
         assertThat(json.get("items").get(0).get("itemName").asText()).isEqualTo("Margherita Pizza");
     }
 
@@ -539,7 +542,7 @@ class OrderCreationContractTest {
         assertThat(second.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         JsonNode firstJson = objectMapper.readTree(first.getBody());
         JsonNode secondJson = objectMapper.readTree(second.getBody());
-        assertThat(secondJson.get("orderId").asText()).isNotEqualTo(firstJson.get("orderId").asText());
+        assertThat(secondJson.get("id").asText()).isNotEqualTo(firstJson.get("id").asText());
         assertThat(secondJson.get("customerId").asText()).isNotEqualTo(firstJson.get("customerId").asText());
     }
 

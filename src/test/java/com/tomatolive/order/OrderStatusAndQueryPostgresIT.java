@@ -281,12 +281,14 @@ class OrderStatusAndQueryPostgresIT {
                 signJwt(riderUserId, "RIDER"),
                 signJwt(adminUserId, "ADMIN"))) {
             JsonNode json = assertOkJson(getJson("/api/orders/" + orderId, allowedToken));
-            assertThat(json.get("orderId").asText()).isEqualTo(orderId.toString());
+            assertThat(json.get("id").asText()).isEqualTo(orderId.toString());
+            assertThat(json.has("orderId")).isFalse();
             assertThat(json.get("customerId").asText()).isEqualTo(customerId.toString());
             assertThat(json.get("restaurantId").asText()).isEqualTo(restaurantId.toString());
             assertThat(json.get("status").asText()).isEqualTo("READY");
             assertThat(json.get("paymentStatus").asText()).isEqualTo("SUCCEEDED");
-            assertThat(new BigDecimal(json.get("totalAmount").asText())).isEqualByComparingTo(ORDER_TOTAL);
+            assertThat(new BigDecimal(json.get("total").asText())).isEqualByComparingTo(ORDER_TOTAL);
+            assertThat(json.has("totalAmount")).isFalse();
             assertThat(json.get("items")).hasSize(1);
         }
 

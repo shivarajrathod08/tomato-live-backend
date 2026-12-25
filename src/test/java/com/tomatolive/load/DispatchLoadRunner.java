@@ -373,8 +373,8 @@ public final class DispatchLoadRunner {
 
         try {
             JsonNode orderJson = objectMapper.readTree(orderResp.body());
-            UUID orderId = UUID.fromString(orderJson.get("orderId").asText());
-            BigDecimal totalAmount = new BigDecimal(orderJson.get("totalAmount").asText());
+            UUID orderId = UUID.fromString(orderJson.get("id").asText());
+            BigDecimal totalAmount = new BigDecimal(orderJson.get("total").asText());
             successfulOrderIds.add(orderId);
             orderCreationLatencies.add(elapsedMillis);
 

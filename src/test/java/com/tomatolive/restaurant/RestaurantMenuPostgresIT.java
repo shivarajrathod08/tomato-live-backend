@@ -233,7 +233,7 @@ class RestaurantMenuPostgresIT {
         ResponseEntity<String> orderResp = postJson("/api/orders", orderBody, customerToken, "menu-order-key");
         assertThat(orderResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         JsonNode orderJson = objectMapper.readTree(orderResp.getBody());
-        assertThat(new BigDecimal(orderJson.get("totalAmount").asText())).isEqualByComparingTo("210.00");
+        assertThat(new BigDecimal(orderJson.get("total").asText())).isEqualByComparingTo("210.00");
     }
 
     private ResponseEntity<String> postJson(String path, String body, String token, String idempotencyKey) {

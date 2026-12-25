@@ -183,7 +183,7 @@ class OrderCreationPostgresIT {
         ResponseEntity<String> response = postOrder(token, "pg-create-1", validOrderPayload());
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        UUID orderId = UUID.fromString(objectMapper.readTree(response.getBody()).get("orderId").asText());
+        UUID orderId = UUID.fromString(objectMapper.readTree(response.getBody()).get("id").asText());
 
         Map<String, Object> orderRow = jdbcTemplate.queryForMap(
                 "SELECT id, customer_id, restaurant_id, status, payment_status, total_amount, "
@@ -230,7 +230,10 @@ class OrderCreationPostgresIT {
 
         JsonNode firstJson = objectMapper.readTree(first.getBody());
         JsonNode otherJson = objectMapper.readTree(otherCustomer.getBody());
-        assertThat(otherJson.get("orderId").asText()).isNotEqualTo(firstJson.get("orderId").asText());
+        assertThat(firstJson.has("orderId")).isFalse();
+        assertThat(firstJson.has("totalAmount")).isFalse();
+        assertThat(new BigDecimal(firstJson.get("total").asText())).isEqualByComparingTo("448.25");
+        assertThat(otherJson.get("id").asText()).isNotEqualTo(firstJson.get("id").asText());
         assertThat(otherJson.get("customerId").asText()).isEqualTo(customerTwoId.toString());
 
         assertThat(countRows("orders")).isEqualTo(2);
