@@ -34,6 +34,7 @@ class DeploymentReadinessContractTest {
     private static final Path DOCKER_COMPOSE = Path.of("docker-compose.yml");
     private static final Path RENDER_YAML = Path.of("render.yaml");
     private static final Path README = Path.of("README.md");
+    private static final Path ARCHITECTURE = Path.of("ARCHITECTURE.md");
 
     @Test
     void envExampleMapsOnlyRealApplicationPropertiesWithSafeDefaults() throws IOException {
@@ -178,6 +179,63 @@ class DeploymentReadinessContractTest {
                 .containsEntry("type", "keyvalue")
                 .containsEntry("name", "tomato-live-redis")
                 .containsEntry("property", "port");
+    }
+
+    @Test
+    void submissionDocumentationMatchesImplementedContractsAndAvoidsStaleClaims() throws IOException {
+        assertThat(ARCHITECTURE).as("ARCHITECTURE.md must exist").exists();
+
+        String readme = Files.readString(README, StandardCharsets.UTF_8);
+        String architecture = Files.readString(ARCHITECTURE, StandardCharsets.UTF_8);
+        Map<String, String> envEntries = parseEnvFile(ENV_EXAMPLE);
+
+        long topLevelHeadings = readme.lines()
+                .filter(line -> line.startsWith("## "))
+                .count();
+        assertThat(topLevelHeadings).isEqualTo(6);
+
+        assertThat(readme)
+                .contains("ARCHITECTURE.md")
+                .contains("PAYMENT_REQUIRED")
+                .contains("0`–`100")
+                .contains("capacity")
+                .contains("eta_minutes")
+                .contains("eta_available")
+                .contains("etaAvailable")
+                .contains("etaMinutes")
+                .contains("gemini-3.5-flash-lite")
+                .contains("AI Usage Log")
+                .contains("<DEPLOYED_URL>")
+                .contains("M1")
+                .contains("M7")
+                .contains("G2")
+                .doesNotContain("gemini-2.0-flash")
+                .doesNotContain("pending a paid plan")
+                .doesNotContain("`orderId`, `customerId`")
+                .doesNotContain("`totalAmount`");
+
+        List<String> undocumentedEnvVars = envEntries.keySet().stream()
+                .filter(key -> !readme.contains("`" + key + "`"))
+                .toList();
+        assertThat(undocumentedEnvVars)
+                .as("Environment variables in .env.example missing from README.md")
+                .isEmpty();
+
+        assertThat(architecture)
+                .contains("```mermaid")
+                .contains("flowchart LR")
+                .contains("V1__create_identity_schema.sql")
+                .contains("V10__add_dispatch_recovery_index.sql")
+                .contains("EtaCalculator")
+                .contains("25.0 km/h")
+                .contains("OrderTrackingBroadcaster")
+                .contains("DispatchService")
+                .contains("SupportService")
+                .contains("GeminiSupportClient")
+                .contains("gemini-3.5-flash-lite")
+                .contains("order → offer → rider")
+                .doesNotContain("gemini-2.0-flash")
+                .doesNotContain("pending a paid plan");
     }
 
     private Map<String, String> parseEnvFile(Path path) throws IOException {
