@@ -83,18 +83,7 @@ public class PaymentWebhookProcessingService {
                         "ORDER_NOT_FOUND",
                         "Order not found."));
 
-        if (event.amount().compareTo(order.totalAmount()) != 0) {
-            throw conflict("PAYMENT_AMOUNT_MISMATCH", "Payment amount does not match order total.");
-        }
-        if (!event.currency().equals(order.currency())) {
-            throw conflict("PAYMENT_CURRENCY_MISMATCH", "Payment currency does not match order currency.");
-        }
-        if (STATUS_SUCCEEDED.equals(order.paymentStatus())) {
-            throw conflict("PAYMENT_STATE_CONFLICT", "Order payment has already succeeded.");
-        }
-        if (STATUS_SUCCEEDED.equals(targetStatus) && STATUS_CANCELLED.equals(order.status())) {
-            throw conflict("ORDER_CANCELLED", "Payment cannot succeed for a cancelled order.");
-        }
+        validateOrderAcceptsPayment(event, order, targetStatus);
 
         UUID paymentId = UUID.randomUUID();
         boolean paymentInserted = paymentRepository.insertIfNoConflict(
@@ -179,6 +168,24 @@ public class PaymentWebhookProcessingService {
                 HttpStatus.BAD_REQUEST,
                 "INVALID_WEBHOOK_EVENT",
                 "Invalid webhook event payload.");
+    }
+
+    private void validateOrderAcceptsPayment(
+            VerifiedPaymentEvent event,
+            OrderPaymentSnapshot order,
+            String targetStatus) {
+        if (event.amount().compareTo(order.totalAmount()) != 0) {
+            throw conflict("PAYMENT_AMOUNT_MISMATCH", "Payment amount does not match order total.");
+        }
+        if (!event.currency().equals(order.currency())) {
+            throw conflict("PAYMENT_CURRENCY_MISMATCH", "Payment currency does not match order currency.");
+        }
+        if (STATUS_SUCCEEDED.equals(order.paymentStatus())) {
+            throw conflict("PAYMENT_STATE_CONFLICT", "Order payment has already succeeded.");
+        }
+        if (STATUS_SUCCEEDED.equals(targetStatus) && STATUS_CANCELLED.equals(order.status())) {
+            throw conflict("ORDER_CANCELLED", "Payment cannot succeed for a cancelled order.");
+        }
     }
 
     private ApiException conflict(String code, String message) {
