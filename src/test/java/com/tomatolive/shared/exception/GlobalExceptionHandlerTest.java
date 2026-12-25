@@ -133,6 +133,23 @@ class GlobalExceptionHandlerTest {
                 .andExpect(jsonPath("$.details").isEmpty());
     }
 
+    @Test
+    void returnsStandardizedMethodNotAllowedForUnsupportedHttpMethod() throws Exception {
+        MockMvc mockMvc = buildMockMvc();
+
+        mockMvc.perform(get("/api/test/validate"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.timestamp").value("2026-12-21T10:00:00Z"))
+                .andExpect(jsonPath("$.status").value(405))
+                .andExpect(jsonPath("$.error").value("METHOD_NOT_ALLOWED"))
+                .andExpect(jsonPath("$.message").value("HTTP method not allowed."))
+                .andExpect(jsonPath("$.path").value("/api/test/validate"))
+                .andExpect(jsonPath("$.code").value("METHOD_NOT_ALLOWED"))
+                .andExpect(jsonPath("$.details").isArray())
+                .andExpect(jsonPath("$.details").isEmpty());
+    }
+
     private MockMvc buildMockMvc() {
         return MockMvcBuilders.standaloneSetup(new FailingController())
                 .setControllerAdvice(new GlobalExceptionHandler(FIXED_CLOCK))
