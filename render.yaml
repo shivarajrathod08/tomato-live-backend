@@ -1,0 +1,81 @@
+services:
+  - type: keyvalue
+    name: tomato-live-redis
+    plan: free
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+  - type: web
+    name: tomato-live-backend
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /actuator/health
+    envVars:
+      - key: DB_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: REDIS_HOST
+        fromService:
+          type: keyvalue
+          name: tomato-live-redis
+          property: host
+      - key: REDIS_PORT
+        fromService:
+          type: keyvalue
+          name: tomato-live-redis
+          property: port
+      - key: REDIS_DATABASE
+        value: "0"
+      - key: REDIS_TIMEOUT_SECONDS
+        value: "5"
+      - key: REDIS_PASSWORD
+        value: ""
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRATION_SECONDS
+        value: "3600"
+      - key: PAYMENT_WEBHOOK_SECRET
+        sync: false
+      - key: PAYMENT_WEBHOOK_TOLERANCE_SECONDS
+        value: "300"
+      - key: DISPATCH_MAX_RADIUS_METERS
+        value: "10000"
+      - key: EVAL_ACTORS_ENABLED
+        value: "false"
+      - key: WORKERS_ENABLED
+        value: "true"
+      - key: WORKERS_ID
+        value: "tomato-worker-1"
+      - key: DISPATCH_CONSUMER_GROUP
+        value: "tomato-dispatch-workers"
+      - key: DISPATCH_CONSUMER_NAME
+        value: "worker-1"
+      - key: WORKERS_OUTBOX_BATCH_SIZE
+        value: "25"
+      - key: WORKERS_OUTBOX_LEASE_DURATION
+        value: "30s"
+      - key: WORKERS_OUTBOX_RETRY_DELAY
+        value: "5s"
+      - key: WORKERS_OUTBOX_POLL_INTERVAL
+        value: "1s"
+      - key: WORKERS_STREAM_BATCH_SIZE
+        value: "10"
+      - key: WORKERS_STREAM_BLOCK_TIMEOUT
+        value: "0s"
+      - key: WORKERS_STREAM_MIN_IDLE_TIME
+        value: "60s"
+      - key: WORKERS_STREAM_POLL_INTERVAL
+        value: "1s"
+      - key: WORKERS_EXPIRY_BATCH_SIZE
+        value: "100"
+      - key: WORKERS_EXPIRY_POLL_INTERVAL
+        value: "5s"
+      - key: WORKERS_RECOVERY_BATCH_SIZE
+        value: "100"
+      - key: WORKERS_RECOVERY_POLL_INTERVAL
+        value: "5s"

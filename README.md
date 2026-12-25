@@ -163,6 +163,15 @@ Every variable in `.env.example` binds directly in `src/main/resources/applicati
 
 Docker Compose also accepts optional `POSTGRES_DB` (default `tomatolive`) and `APP_PORT` (default `8080`).
 
+### Free-Tier Deployment Blueprint (Render + Neon)
+
+`render.yaml` defines a strictly free-tier Render Blueprint (`plan: free` only) pairing a Docker web service (`tomato-live-backend`) with a private Render Key Value instance (`tomato-live-redis`, `maxmemoryPolicy: noeviction`, `ipAllowList: []`) and an external Neon Free PostgreSQL database:
+
+- **Manual dashboard values required (`sync: false`):** set `DB_URL` to your Neon **direct** (non-pooled) JDBC URL with `?sslmode=require` so Flyway migrations run cleanly, plus `DB_USERNAME`, `DB_PASSWORD`, and `PAYMENT_WEBHOOK_SECRET`. Never commit secrets to the repository.
+- **Auto-wired values:** `JWT_SECRET` uses `generateValue: true` (256-bit Base64); `REDIS_HOST` and `REDIS_PORT` bind from `tomato-live-redis` over Render's private network (`REDIS_PASSWORD` stays blank by default); `SERVER_PORT` is omitted so Render's injected `PORT` applies automatically.
+- **Region alignment:** choose the Render region nearest to your existing Neon project when importing the Blueprint (Render defaults to `oregon`). Both Render services must share the same region for private networking.
+- **Free-tier operating constraints:** Render Free Web Services sleep after `15` minutes without inbound traffic (`~1 min` cold start), and Render Free Key Value (`25 MB` RAM, `50` connections, Valkey 8) has no disk persistence. Do **not** add external uptime pingers to keep Render awake 24/7, because active background workers poll PostgreSQL continuously and would prevent Neon's `5`-minute autosuspend (risking exhaustion of Neon's `100` CU-hours/month allowance). After a Key Value restart or wipe, `DispatchStreamConsumer` recreates the stream/group via `MKSTREAM`, and `DispatchWorkerScheduler`'s recovery sweep requeues undispatched `READY` + `SUCCEEDED` orders from PostgreSQL.
+
 ## How to Run Tests
 
 ### Default suite (no Docker required)

@@ -22,6 +22,7 @@ Thumbs.db
 coverage
 README.md
 docker-compose.yml
+render.yaml
 mvnw
 mvnw.cmd
 mvnwDebug
