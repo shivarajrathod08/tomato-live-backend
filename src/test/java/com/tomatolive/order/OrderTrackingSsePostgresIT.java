@@ -228,6 +228,18 @@ class OrderTrackingSsePostgresIT {
     }
 
     @Test
+    void includesProxyFriendlyHeadersOnTrackingStream() throws Exception {
+        UUID orderId = insertOrder("PLACED", "PENDING");
+
+        try (SseSubscription sub = openStream(orderId, signJwt(customerUserId, "CUSTOMER"))) {
+            assertThat(sub.statusCode).isEqualTo(200);
+            assertThat(sub.contentType).contains(MediaType.TEXT_EVENT_STREAM_VALUE);
+            assertThat(sub.cacheControl).contains("no-cache");
+            assertThat(sub.accelBuffering).isEqualTo("no");
+        }
+    }
+
+    @Test
     void deliversLiveOrderStatusAndRiderLocationUpdatesToMultipleSubscribersWithIsolation() throws Exception {
         UUID orderA = insertOrder("PLACED", "SUCCEEDED");
         UUID orderB = insertOrder("PLACED", "SUCCEEDED");
@@ -308,13 +320,15 @@ class OrderTrackingSsePostgresIT {
         connection.setReadTimeout(10000);
         int status = connection.getResponseCode();
         String contentType = connection.getContentType();
+        String cacheControl = connection.getHeaderField(HttpHeaders.CACHE_CONTROL);
+        String accelBuffering = connection.getHeaderField("X-Accel-Buffering");
         if (status != 200) {
             connection.disconnect();
             throw new AssertionError("Expected 200 SSE stream but got " + status);
         }
         BufferedReader reader = new BufferedReader(
                 new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8));
-        return new SseSubscription(status, contentType, connection, reader);
+        return new SseSubscription(status, contentType, cacheControl, accelBuffering, connection, reader);
     }
 
     private ResponseEntity<String> getTrack(UUID orderId, String token) {
@@ -417,16 +431,22 @@ class OrderTrackingSsePostgresIT {
 
         private final int statusCode;
         private final String contentType;
+        private final String cacheControl;
+        private final String accelBuffering;
         private final HttpURLConnection connection;
         private final BufferedReader reader;
 
         private SseSubscription(
                 int statusCode,
                 String contentType,
+                String cacheControl,
+                String accelBuffering,
                 HttpURLConnection connection,
                 BufferedReader reader) {
             this.statusCode = statusCode;
             this.contentType = contentType;
+            this.cacheControl = cacheControl;
+            this.accelBuffering = accelBuffering;
             this.connection = connection;
             this.reader = reader;
         }
