@@ -8,6 +8,7 @@ import com.tomatolive.dispatch.repository.DispatchRepository.EligibleRider;
 import com.tomatolive.dispatch.repository.DispatchRepository.ExpiredOfferCandidate;
 import com.tomatolive.dispatch.repository.DispatchRepository.OfferSnapshot;
 import com.tomatolive.dispatch.repository.DispatchRepository.OrderDispatchSnapshot;
+import com.tomatolive.order.service.OrderTrackingBroadcaster;
 import com.tomatolive.rider.repository.RiderRepository;
 import com.tomatolive.rider.service.RiderStateService;
 import com.tomatolive.shared.exception.ApiException;
@@ -44,6 +45,7 @@ public class DispatchService {
 
     private final DispatchRepository dispatchRepository;
     private final RiderRepository riderRepository;
+    private final OrderTrackingBroadcaster orderTrackingBroadcaster;
     private final TransactionTemplate transactionTemplate;
     private final Clock clock;
     private final double maxRadiusMeters;
@@ -51,6 +53,7 @@ public class DispatchService {
     public DispatchService(
             DispatchRepository dispatchRepository,
             RiderRepository riderRepository,
+            OrderTrackingBroadcaster orderTrackingBroadcaster,
             PlatformTransactionManager transactionManager,
             Clock clock,
             @Value("${tomato.dispatch.max-radius-meters:10000}") double maxRadiusMeters) {
@@ -59,6 +62,7 @@ public class DispatchService {
         }
         this.dispatchRepository = dispatchRepository;
         this.riderRepository = riderRepository;
+        this.orderTrackingBroadcaster = orderTrackingBroadcaster;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.clock = clock;
         this.maxRadiusMeters = maxRadiusMeters;
@@ -170,6 +174,7 @@ public class DispatchService {
             if (!dispatchRepository.promoteReservationToAssignment(riderId)) {
                 throw new IllegalStateException("Failed to convert rider reservation to active assignment.");
             }
+            orderTrackingBroadcaster.publishAfterCommit(offer.orderId());
             return new AcceptOfferResponse(offer.id(), offer.orderId(), riderId, OFFER_ACCEPTED);
         });
     }

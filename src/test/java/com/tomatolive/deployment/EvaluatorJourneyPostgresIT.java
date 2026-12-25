@@ -210,10 +210,16 @@ class EvaluatorJourneyPostgresIT {
             assertThat(offers).hasSize(1);
             UUID offerId = UUID.fromString(offers.get(0).get("offer_id").asText());
 
+            CompletableFuture<String> assignedEvent = sub.nextEventDataAsync();
             ResponseEntity<String> acceptResp = exchangeJson(
                     HttpMethod.POST, "/api/riders/" + riderId + "/offers/" + offerId + "/accept",
                     null, riderToken, null);
             assertThat(acceptResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+            JsonNode assignedData = objectMapper.readTree(assignedEvent.get(10, TimeUnit.SECONDS));
+            assertThat(assignedData.get("status").asText()).isEqualTo("READY");
+            assertThat(assignedData.get("rider_id").asText()).isEqualTo(riderId.toString());
+            assertThat(assignedData.get("rider_lat").asDouble()).isEqualTo(17.385);
+            assertThat(assignedData.get("rider_lng").asDouble()).isEqualTo(78.4867);
 
             CompletableFuture<String> locEvent = sub.nextEventDataAsync();
             ResponseEntity<String> locResp = exchangeJson(
