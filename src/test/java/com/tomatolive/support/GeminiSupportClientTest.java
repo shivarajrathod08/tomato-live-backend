@@ -40,13 +40,43 @@ class GeminiSupportClientTest {
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
     @Test
-    void executesMultiTurnGeminiToolCallsAndReturnsGroundedAnswer() throws Exception {
+    void returnsDirectModelResponseUsingConfiguredModelInRequestUrl() throws Exception {
+        List<String> capturedPaths = new CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1beta/models/gemini-3.5-flash-lite:generateContent", exchange -> {
+            capturedPaths.add(exchange.getRequestURI().getPath());
+            sendJson(exchange, 200, """
+                    {"candidates":[{"content":{"role":"model","parts":[{"text":"Your order is PLACED and awaiting payment. ETA is unavailable."}]}}]}
+                    """);
+        });
+        server.start();
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            SupportAiProperties props = new SupportAiProperties("stub-key-value", baseUrl, "gemini-3.5-flash-lite", 5);
+            GeminiSupportClient client = new GeminiSupportClient(buildRestClient(baseUrl, 5), props, objectMapper);
+            OrderSupportTools tools = new OrderSupportTools(
+                    new OrderSupportFacts(ORDER_ID, CUSTOMER_ID, "PLACED", "PENDING", NOW, NOW),
+                    RiderSupportFacts.unassigned(),
+                    new DispatchSupportFacts(0, 0, 0, 0, 0, null, null, null, null),
+                    new DelayClassification(DelayReason.PAYMENT_PENDING, List.of("Payment pending."), 0L),
+                    NOW);
+
+            String answer = client.answer("Where is my order?", tools);
+            assertThat(answer).contains("PLACED").contains("ETA is unavailable");
+            assertThat(capturedPaths).containsExactly("/v1beta/models/gemini-3.5-flash-lite:generateContent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void executesMultiTurnGeminiToolCallsPreservingThoughtSignatureAndReturnsGroundedAnswer() throws Exception {
         List<JsonNode> capturedRequests = new CopyOnWriteArrayList<>();
         List<String> capturedApiKeys = new CopyOnWriteArrayList<>();
         AtomicInteger callIndex = new AtomicInteger();
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/v1beta/models/test-model:generateContent", exchange -> {
+        server.createContext("/v1beta/models/gemini-3.5-flash-lite:generateContent", exchange -> {
             capturedApiKeys.add(exchange.getRequestHeaders().getFirst("x-goog-api-key"));
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             capturedRequests.add(objectMapper.readTree(body));
@@ -55,7 +85,7 @@ class GeminiSupportClientTest {
             String reply;
             if (idx == 0) {
                 reply = """
-                        {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"getOrderInformation","args":{}}},{"functionCall":{"name":"getDelayClassificationFacts","args":{}}}]}}]}
+                        {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"getOrderInformation","args":{}},"thoughtSignature":"sig-turn-1"},{"functionCall":{"name":"getDelayClassificationFacts","args":{}}}]}}]}
                         """;
             } else {
                 reply = """
@@ -67,7 +97,7 @@ class GeminiSupportClientTest {
         server.start();
         try {
             String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
-            SupportAiProperties props = new SupportAiProperties("stub-key-value", baseUrl, "test-model", 5);
+            SupportAiProperties props = new SupportAiProperties("stub-key-value", baseUrl, "gemini-3.5-flash-lite", 5);
             GeminiSupportClient client = new GeminiSupportClient(buildRestClient(baseUrl, 5), props, objectMapper);
 
             OrderSupportTools tools = new OrderSupportTools(
@@ -85,6 +115,8 @@ class GeminiSupportClientTest {
             assertThat(capturedRequests.get(0).path("tools").get(0).path("functionDeclarations")).hasSize(4);
 
             JsonNode secondContents = capturedRequests.get(1).path("contents");
+            assertThat(secondContents.get(1).path("parts").get(0).path("thoughtSignature").asText())
+                    .isEqualTo("sig-turn-1");
             JsonNode toolTurnParts = secondContents.get(2).path("parts");
             assertThat(toolTurnParts).hasSize(2);
             assertThat(toolTurnParts.get(0).path("functionResponse").path("name").asText())
@@ -122,7 +154,7 @@ class GeminiSupportClientTest {
 
     @Test
     void failsSafelyWhenProviderUnconfiguredErrorsOrReturnsMalformedOutput() throws Exception {
-        SupportAiProperties unconfigured = new SupportAiProperties("", "https://generativelanguage.googleapis.com", "gemini-2.0-flash", 15);
+        SupportAiProperties unconfigured = new SupportAiProperties("", "https://generativelanguage.googleapis.com", "gemini-3.5-flash-lite", 15);
         assertThat(unconfigured.toString()).contains("apiKey=[REDACTED]").doesNotContain("secret");
         GeminiSupportClient disabledClient = new GeminiSupportClient(null, unconfigured, objectMapper);
         OrderSupportTools tools = new OrderSupportTools(

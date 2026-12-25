@@ -72,5 +72,5 @@ tomato:
   support:
     api-key: ${GEMINI_API_KEY:}
     base-url: ${SUPPORT_AI_BASE_URL:https://generativelanguage.googleapis.com}
-    model: ${SUPPORT_AI_MODEL:gemini-2.0-flash}
+    model: ${SUPPORT_AI_MODEL:gemini-3.5-flash-lite}
     timeout-seconds: ${SUPPORT_AI_TIMEOUT_SECONDS:15}

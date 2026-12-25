@@ -43,33 +43,35 @@ class SupportAiConfigurationTest {
             .withConfiguration(UserConfigurations.of(SupportAiConfiguration.class));
 
     @Test
-    void bindsRetiredFreeDefaultModelToGemini35FlashLiteWithoutEmbeddedKey() {
-        contextRunner.run(context -> {
-            assertThat(context).hasNotFailed();
-            SupportAiProperties props = context.getBean(SupportAiProperties.class);
-            assertThat(props.model()).isEqualTo("gemini-3.5-flash-lite");
-            assertThat(props.baseUrl()).isEqualTo("https://generativelanguage.googleapis.com");
-            assertThat(props.timeoutSeconds()).isEqualTo(15);
-            assertThat(props.apiKey()).isBlank();
-            assertThat(props.isConfigured()).isFalse();
-            assertThat(props.toString()).contains("apiKey=[REDACTED]");
+    void bindsDefaultModelToGemini35FlashLiteAndFailsClosedWhenKeyIsBlank() {
+        contextRunner
+                .withPropertyValues("GEMINI_API_KEY=")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    SupportAiProperties props = context.getBean(SupportAiProperties.class);
+                    assertThat(props.model()).isEqualTo("gemini-3.5-flash-lite");
+                    assertThat(props.baseUrl()).isEqualTo("https://generativelanguage.googleapis.com");
+                    assertThat(props.timeoutSeconds()).isEqualTo(15);
+                    assertThat(props.apiKey()).isBlank();
+                    assertThat(props.isConfigured()).isFalse();
+                    assertThat(props.toString()).contains("apiKey=[REDACTED]");
 
-            SupportAiClient client = context.getBean(SupportAiClient.class);
-            Instant now = Instant.parse("2026-12-25T12:00:00Z");
-            OrderSupportTools tools = new OrderSupportTools(
-                    new OrderSupportFacts(UUID.randomUUID(), UUID.randomUUID(), "PLACED", "PENDING", now, now),
-                    RiderSupportFacts.unassigned(),
-                    new DispatchSupportFacts(0, 0, 0, 0, 0, null, null, null, null),
-                    new DelayClassification(DelayReason.PAYMENT_PENDING, List.of("Payment pending."), 0L),
-                    now);
-            assertThatThrownBy(() -> client.answer("Where is my order?", tools))
-                    .isInstanceOf(ApiException.class)
-                    .satisfies(ex -> {
-                        ApiException apiEx = (ApiException) ex;
-                        assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
-                        assertThat(apiEx.getCode()).isEqualTo("SUPPORT_AI_UNAVAILABLE");
-                    });
-        });
+                    SupportAiClient client = context.getBean(SupportAiClient.class);
+                    Instant now = Instant.parse("2026-12-25T12:00:00Z");
+                    OrderSupportTools tools = new OrderSupportTools(
+                            new OrderSupportFacts(UUID.randomUUID(), UUID.randomUUID(), "PLACED", "PENDING", now, now),
+                            RiderSupportFacts.unassigned(),
+                            new DispatchSupportFacts(0, 0, 0, 0, 0, null, null, null, null),
+                            new DelayClassification(DelayReason.PAYMENT_PENDING, List.of("Payment pending."), 0L),
+                            now);
+                    assertThatThrownBy(() -> client.answer("Where is my order?", tools))
+                            .isInstanceOf(ApiException.class)
+                            .satisfies(ex -> {
+                                ApiException apiEx = (ApiException) ex;
+                                assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+                                assertThat(apiEx.getCode()).isEqualTo("SUPPORT_AI_UNAVAILABLE");
+                            });
+                });
     }
 
     @Test
