@@ -399,6 +399,48 @@ class OrderCreationContractTest {
         assertThat(allowed.getStatusCode()).isEqualTo(HttpStatus.CREATED);
     }
 
+    @Test
+    void enforcesMaximumOrderItemCountBeforePersistence() throws Exception {
+        String token = signJwt(UUID.randomUUID(), "CUSTOMER");
+        List<MenuItem> generatedMenu = java.util.stream.IntStream.range(0, 51)
+                .mapToObj(index -> new MenuItem(
+                        UUID.randomUUID(),
+                        RESTAURANT_ID,
+                        "Item " + index,
+                        new BigDecimal("10.00"),
+                        true))
+                .toList();
+        when(menuItemRepository.findByIds(anyList())).thenAnswer(invocation -> {
+            List<UUID> ids = invocation.getArgument(0);
+            return generatedMenu.stream().filter(item -> ids.contains(item.id())).toList();
+        });
+
+        String fiftyOneItemsPayload = orderPayloadWithItems(generatedMenu);
+        assertStandardError(
+                postOrder(token, "above-max-items", fiftyOneItemsPayload),
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR");
+        verify(orderRepository, never()).insertIfAbsent(any());
+
+        String fiftyItemsPayload = orderPayloadWithItems(generatedMenu.subList(0, 50));
+        ResponseEntity<String> allowed = postOrder(token, "max-items", fiftyItemsPayload);
+        assertThat(allowed.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    }
+
+    private String orderPayloadWithItems(List<MenuItem> menuItems) {
+        String itemsJson = menuItems.stream()
+                .map(item -> "{\"menuItemId\":\"%s\",\"quantity\":1}".formatted(item.id()))
+                .collect(java.util.stream.Collectors.joining(","));
+        return """
+                {
+                  "restaurantId": "%s",
+                  "deliveryLatitude": 17.385,
+                  "deliveryLongitude": 78.4867,
+                  "items": [%s]
+                }
+                """.formatted(RESTAURANT_ID, itemsJson);
+    }
+
     @ParameterizedTest
     @CsvSource({
             "90.1, 78.4867",
