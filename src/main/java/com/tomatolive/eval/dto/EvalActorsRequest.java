@@ -14,7 +14,7 @@ import jakarta.validation.constraints.NotNull;
 public record EvalActorsRequest(
         @NotNull(message = "must not be null")
         @Min(value = 0, message = "must be at least 0")
-        @Max(value = 50, message = "must be at most 50")
+        @Max(value = 100, message = "must be at most 100")
         Integer riders,
         @NotNull(message = "must not be null")
         @Min(value = 0, message = "must be at least 0")
