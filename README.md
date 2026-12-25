@@ -2,20 +2,13 @@
 
 Backend service for food-order creation, HMAC-verified payment webhooks, transactional outbox dispatch over Redis Streams, rider offer acceptance, and live order tracking via Server-Sent Events (SSE).
 
-## Overview & Tech Stack
+## Architecture & Design Decisions
 
-- **Language / Runtime:** Java 21
-- **Framework:** Spring Boot 3.5.16 (Web, Security, Validation, JDBC, Data Redis, Actuator)
-- **Database:** PostgreSQL 16 with Flyway migrations (`V1`–`V9`)
-- **Messaging:** Redis 7 (Lettuce client, Redis Streams consumer groups)
-- **Auth:** Stateless HS256 JWT via Nimbus JOSE+JWT (`10.11.1`), BCrypt password hashing
-- **API Docs:** OpenAPI 3 / Swagger UI via springdoc-openapi (`2.8.17`) at `/docs` and `/v3/api-docs`
-
-## Architecture
+Tomato Live is a modular Spring Boot monolith organized by domain (`auth`, `customer`, `restaurant`, `order`, `payment`, `rider`, `dispatch`, `eval`, `shared`). Controllers delegate business logic to transactional services backed by parameterized JDBC repositories (`JdbcTemplate`).
 
 ```mermaid
 flowchart LR
-    Client["Customer / Restaurant / Rider"] -->|JWT Bearer| API["Spring Boot REST API"]
+    Client["Customer / Restaurant / Rider"] -->|Bearer JWT| API["Spring Boot REST API"]
     Pay["Payment Provider"] -->|X-Signature / Stripe-Signature| API
     API -->|Transactional JDBC| PG[("PostgreSQL 16")]
     PG -->|Outbox rows| Pub["OutboxDispatchPublisher"]
@@ -26,124 +19,271 @@ flowchart LR
     API -->|SSE order-tracking| SSE["OrderTrackingBroadcaster"]
 ```
 
-### Data Model (Flyway `V1`–`V9`)
+### Core Design Choices
 
-| Migration | Purpose |
-| --- | --- |
-| `V1__create_identity_schema.sql` | `users`, `customers`, `restaurants`, `riders` |
-| `V2__create_order_schema.sql` | `orders`, `order_items`, `order_status_history` |
-| `V3__create_payment_schema.sql` | `payments`, `payment_webhook_events` |
-| `V4__create_dispatch_schema.sql` | `dispatch_offers`, `rider_assignments`, `outbox_events` |
-| `V5__create_menu_schema.sql` | `menu_items` |
-| `V6__reject_nan_menu_item_price.sql` | Bounded non-NaN check on `menu_items.price` |
-| `V7__add_order_currency.sql` | `orders.currency` (`INR` only) |
-| `V8__add_outbox_stream_record_id_and_lock_token.sql` | Lease fencing columns (`stream_record_id`, `lock_token`) and stale-lease index |
-| `V9__add_rider_location.sql` | Nullable rider coordinates (`last_latitude`, `last_longitude`, `location_updated_at`) with range/NaN checks |
+- **Durable source of truth:** PostgreSQL 16 stores identity, menus, orders, payments, webhook audit records, dispatch offers, assignments, and outbox events. Schema changes are managed exclusively by Flyway migrations `V1`–`V10` (`validate-on-migrate: true`, `clean-disabled: true`, `baseline-on-migrate: false`, `out-of-order: false`).
+  - `V1__create_identity_schema.sql`: `users`, `customers`, `restaurants`, `riders`
+  - `V2__create_order_schema.sql`: `orders`, `order_items`, `order_status_history`
+  - `V3__create_payment_schema.sql`: `payments`, `payment_webhook_events`
+  - `V4__create_dispatch_schema.sql`: `dispatch_offers`, `rider_assignments`, `outbox_events`
+  - `V5__create_menu_schema.sql`: `menu_items`
+  - `V6__reject_nan_menu_item_price.sql`: rejects `NaN` on `menu_items.price`
+  - `V7__add_order_currency.sql`: `orders.currency` restricted to `INR`
+  - `V8__add_outbox_stream_record_id_and_lock_token.sql`: outbox `stream_record_id`, per-claim UUID `lock_token`, and stale-lease index
+  - `V9__add_rider_location.sql`: nullable rider coordinates and update timestamp with range/`NaN` checks
+  - `V10__add_dispatch_recovery_index.sql`: partial index for recoverable `READY` + `SUCCEEDED` orders
+- **Idempotency and financial safety:**
+  - `POST /api/orders` requires `Idempotency-Key` (trimmed, max `255` chars), computes a canonical SHA-256 request fingerprint, prices items server-side from `menu_items`, and replays the stored response snapshot on matching retries (`409 IDEMPOTENCY_KEY_CONFLICT` on mismatched payloads).
+  - `POST /api/payments/webhook` verifies HMAC-SHA256 over `<t>.<exact-raw-request-body>` using `MessageDigest.isEqual` before JSON parsing, rejects duplicate/malformed headers and out-of-window timestamps, deduplicates `event_id` with payload SHA-256 checks, rejects amount/currency mismatches, and rejects `payment.succeeded` on `CANCELLED` orders (`409 ORDER_CANCELLED`) with full transactional rollback.
+- **Dispatch gate and transactional outbox:** Dispatch starts only when both `orders.status = READY` and `orders.payment_status = SUCCEEDED`. Both payment-first and readiness-first paths converge in PostgreSQL to emit a single `ORDER_READY_FOR_DISPATCH` row inside `outbox_events` in the same transaction as the state update. `ORDER_PAYMENT_SUCCEEDED` is emitted as a payment fact only and never triggers dispatch independently. `OrderReadinessService` delegates to `OrderStatusService` so readiness rules, role checks, and outbox writes live in one place.
+- **Background workers (`DispatchWorkerScheduler`):** Disabled by default (`WORKERS_ENABLED=false`) and enabled in Docker Compose (`true`). Runs four non-overlapping `SmartLifecycle` jobs:
+  1. **Outbox publisher:** Claims eligible `PENDING`/expired rows atomically via `FOR UPDATE SKIP LOCKED` with per-claim UUID `lock_token` fencing, publishes to `tomato:dispatch:events`, and marks rows published.
+  2. **Stream consumer:** Reads new messages with `XREADGROUP`, recovers idle pending messages via paginated `XCLAIM`, calls `DispatchService.handleStreamEvent`, and acknowledges only after successful handling (at-least-once delivery).
+  3. **Expiry sweeper:** Expires `PENDING` offers past their `30s` TTL in bounded batches, releases reserved capacity, and durably requeues dispatch outbox work for reassignment.
+  4. **Recovery sweeper:** Scans bounded batches of `READY` + `SUCCEEDED` orders without an active assignment or pending offer when at least one eligible rider is available, preventing permanently stranded orders.
+- **Dispatch eligibility & locking:** Selects the nearest available, online rider (location updated within `60s`) within `DISPATCH_MAX_RADIUS_METERS` with remaining capacity (`active_assignments + reserved_offers < capacity`). Row locking order (`order → offer → rider`) prevents double assignment and capacity overflow.
+- **SSE tracking & graceful shutdown:** `GET /api/orders/{id}/track` streams named `order-tracking` events (`text/event-stream`) from committed state after authorization, emits `X-Accel-Buffering: no`, and retains Spring Security's `Cache-Control: no-cache, no-store, max-age=0, must-revalidate`. `OrderTrackingBroadcaster` caps streams at `50` subscribers per order (`300s` timeout) and implements `SmartLifecycle` at phase `WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE + 1` (`2147482624`) plus `DisposableBean` so active streams complete cleanly before Tomcat stops.
+- **Authentication, RBAC & standardized errors:** Stateless HS256 Bearer JWTs with BCrypt password hashing and role-based `@PreAuthorize` checks (`CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN`). `OrderStatusService` enforces role-target authorization before its idempotent same-status short-circuit. `GlobalExceptionHandler` returns a consistent `ApiError` JSON envelope for `ApiException`, validation/type-mismatch/missing-param-or-header/malformed-JSON (`400 VALIDATION_ERROR`), `NoResourceFoundException` (`404 NOT_FOUND`), `HttpRequestMethodNotSupportedException` (`405 METHOD_NOT_ALLOWED`), `HttpMediaTypeNotSupportedException` (`415 UNSUPPORTED_MEDIA_TYPE`), `AccessDeniedException` (`403 FORBIDDEN`), and a safe fallback (`500 INTERNAL_ERROR`).
 
-## Quick Start
+### Key Limitations & Trade-offs
 
-### Docker Compose
+- **Single-instance SSE state:** `OrderTrackingBroadcaster` stores subscribers in memory. Deploy a single application replica unless a cross-instance pub/sub fan-out layer is added.
+- **At-least-once dispatch delivery:** Outbox publishing and stream consumption are at-least-once; idempotent database guards prevent duplicate offers and assignments.
+- **Private plaintext Redis client:** `RedisConfiguration` configures standalone host, port, database, timeout, and optional password without TLS or ACL username support. Managed Redis endpoints requiring `rediss://` TLS or custom usernames need configuration updates.
+- **No SSE keep-alive heartbeat:** Silent streams rely on the `300s` `SseEmitter` timeout and proxy settings; no periodic `: ping` comment is emitted.
+- **Fixed runtime constants:** Offer TTL (`30s`), rider online freshness (`60s`), and stream key (`tomato:dispatch:events`) are defined in code rather than environment variables.
+- **Currency & ETA:** Currency is `INR` only (`V7`). No fabricated ETA is emitted in SSE tracking payloads.
+- **Rider rejection HTTP route:** Offer rejection and capacity release exist in `DispatchService.rejectOffer(...)`; no public HTTP endpoint is exposed for explicit rider rejection.
+- **External API casing:** `POST /api/orders` and `GET /api/orders/{id}` use camelCase (`orderId`, `totalAmount`); the external assignment brief is not stored in this repository.
 
-Copy `.env.example` to `.env`, replace the placeholder values with strong secrets (`JWT_SECRET` at least 32 bytes, `DB_PASSWORD`, `REDIS_PASSWORD`, `PAYMENT_WEBHOOK_SECRET`), and start the stack:
+## Tech Stack & Trade-offs
+
+| Component | Technology & Version | Notes / Trade-off |
+| --- | --- | --- |
+| Language & Runtime | Java `21` | Immutable records, modern switch/stream APIs, Eclipse Temurin 21 in Docker |
+| Framework | Spring Boot `3.5.16` | Web, Security, Validation, JDBC, Data Redis, Actuator |
+| Database | PostgreSQL `16` | ACID transactions, `FOR UPDATE SKIP LOCKED`, partial indexes, `NUMERIC(12,2)` |
+| Migrations | Flyway (`flyway-core`, `flyway-database-postgresql`) | Versioned, strict forward-only SQL migrations (`V1`–`V10`) |
+| Persistence | Spring JDBC (`JdbcTemplate`, HikariCP) | Explicit SQL, locking order, and conflict handling over ORM magic |
+| Messaging | Redis `7` (Lettuce) | Redis Streams consumer groups with `XREADGROUP` / `XCLAIM`; Redis repositories disabled |
+| Security & Auth | Spring Security, BCrypt, Nimbus JOSE+JWT `10.11.1` | Stateless HS256 JWT; requires `>= 32`-byte `JWT_SECRET` |
+| API Docs | springdoc-openapi `2.8.17` | OpenAPI 3 JSON at `/v3/api-docs` and Swagger UI at `/docs` |
+| Build & Containers | Maven Wrapper, Docker, Docker Compose | Multi-stage Alpine build running as non-root `tomatolive` |
+
+## Local Setup Instructions
+
+### Prerequisites
+
+- Docker Desktop / Docker Engine with Compose (recommended), **or**
+- Java `21`, PostgreSQL `16`, and Redis `7` for running directly with Maven Wrapper.
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/shivarajrathod08/tomato-live-backend.git
+cd tomato-live-backend
+git checkout feat/tomato-live-backend
+```
+
+### 2. Configure environment variables
+
+Copy `.env.example` to `.env` and replace placeholder secrets with strong values (`JWT_SECRET` must be at least 32 UTF-8 bytes; never commit `.env`):
+
+```powershell
+Copy-Item .env.example .env
+```
 
 ```bash
 cp .env.example .env
+```
+
+### 3. Option A — Start with Docker Compose (recommended)
+
+```bash
 docker compose up -d --build
 ```
 
-- Postgres and Redis start with health checks and persistent volumes.
-- The `app` container waits for both dependencies, runs Flyway migrations `V1`–`V9` automatically on startup, and defaults `WORKERS_ENABLED=true` for single-instance background dispatch.
-- Set `EVAL_ACTORS_ENABLED=true` only in isolated evaluation environments. It defaults to `false`.
-- Verify readiness at `http://localhost:8080/actuator/health` and interactive docs at `http://localhost:8080/docs`.
+PostgreSQL 16 and Redis 7 (`--appendonly yes`, password-protected) start with persistent volumes and health checks. The `app` container waits for both dependencies, runs Flyway `V1`–`V10` automatically on startup, and sets `WORKERS_ENABLED=true`.
 
-### Local Development
+### 4. Option B — Run locally with Maven Wrapper
 
-Start PostgreSQL 16 and Redis 7, export the environment variables from `.env.example`, and run:
+Start PostgreSQL 16 and Redis 7, export the variables below in your shell, and start the app (Flyway `V1`–`V10` runs on startup):
 
 ```powershell
 .\mvnw.cmd spring-boot:run
 ```
 
-On Linux/macOS:
-
 ```bash
 ./mvnw spring-boot:run
 ```
 
-## Configuration
+### 5. Verify startup & documentation
 
-Every key in `.env.example` maps directly to a binding in `src/main/resources/application.yml`:
+- **Health check:** `http://localhost:8080/actuator/health` (returns status only; `show-details: never`)
+- **Swagger UI:** `http://localhost:8080/docs`
+- **OpenAPI JSON:** `http://localhost:8080/v3/api-docs`
 
-| Variable | Required / Default | Notes |
+### Environment Variables
+
+Every variable in `.env.example` binds directly in `src/main/resources/application.yml`:
+
+| Variable | Requirement / Default | Purpose |
 | --- | --- | --- |
-| `PORT` / `SERVER_PORT` | `8080` | `PORT` takes precedence over `SERVER_PORT`. |
-| `DB_URL` | Required | JDBC URL for PostgreSQL 16. |
-| `DB_USERNAME` | Required | PostgreSQL username. |
-| `DB_PASSWORD` | Required (empty default) | Must be supplied at runtime. |
-| `REDIS_HOST` | Required | Redis hostname. |
-| `REDIS_PORT` | Required (`0` default fails validation) | Port `1`–`65535`. |
-| `REDIS_DATABASE` | `0` | Redis DB index. |
-| `REDIS_TIMEOUT_SECONDS` | Required (`0` default fails validation) | Socket and command timeout in seconds (e.g. `5`). |
-| `REDIS_PASSWORD` | Optional | Leave blank for unauthenticated local Redis; password-protected Redis recommended. |
-| `JWT_SECRET` | Required (empty default) | Minimum 32 bytes for HS256 signing. |
-| `JWT_EXPIRATION_SECONDS` | `3600` | Access token lifetime. |
-| `PAYMENT_WEBHOOK_SECRET` | Required (empty default) | HMAC-SHA256 secret for webhook verification. |
-| `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` | `300` | Allowed clock skew for webhook timestamp `t`. |
-| `DISPATCH_MAX_RADIUS_METERS` | `10000` | Maximum rider search radius in meters. |
-| `EVAL_ACTORS_ENABLED` | `false` | Gates `POST /api/eval/actors`. Keep `false` in production. |
-| `WORKERS_ENABLED` | `false` (`true` in Compose) | Enables `DispatchWorkerScheduler` (outbox publisher, stream consumer, expiry sweeper). |
-| `WORKERS_ID` | `tomato-worker-1` | Outbox lease owner identifier. |
-| `DISPATCH_CONSUMER_GROUP` | `tomato-dispatch-workers` | Redis Streams consumer group name. |
-| `DISPATCH_CONSUMER_NAME` | `worker-1` | Redis Streams consumer name. |
-| `WORKERS_OUTBOX_BATCH_SIZE` | `25` | Max outbox rows claimed per poll. |
-| `WORKERS_OUTBOX_LEASE_DURATION` | `30s` | Outbox claim lease duration. |
-| `WORKERS_OUTBOX_RETRY_DELAY` | `5s` | Backoff after transient publish failure. |
-| `WORKERS_OUTBOX_POLL_INTERVAL` | `1s` | Outbox poll interval. |
-| `WORKERS_STREAM_BATCH_SIZE` | `10` | Max Redis Stream messages processed per poll. |
-| `WORKERS_STREAM_BLOCK_TIMEOUT` | `0s` | Bounded `XREADGROUP` block timeout. |
-| `WORKERS_STREAM_MIN_IDLE_TIME` | `60s` | Minimum pending idle time before `XCLAIM` recovery. |
-| `WORKERS_STREAM_POLL_INTERVAL` | `1s` | Stream consumer poll interval. |
-| `WORKERS_EXPIRY_BATCH_SIZE` | `100` | Max expired offers processed per sweep. |
-| `WORKERS_EXPIRY_POLL_INTERVAL` | `5s` | Expired-offer sweep interval. |
+| `PORT` / `SERVER_PORT` | Optional (`8080`) | HTTP bind port; `PORT` takes precedence over `SERVER_PORT`. |
+| `DB_URL` | **Required** (empty default) | PostgreSQL JDBC URL (`jdbc:postgresql://<host>:<port>/<db>`). |
+| `DB_USERNAME` | **Required** (empty default) | PostgreSQL username. |
+| `DB_PASSWORD` | **Required** (empty default) | PostgreSQL password. |
+| `REDIS_HOST` | **Required** (empty default) | Redis hostname. |
+| `REDIS_PORT` | **Required** (`0` fails validation) | Redis port (`1`–`65535`). |
+| `REDIS_DATABASE` | Optional (`0`) | Redis database index (`>= 0`). |
+| `REDIS_TIMEOUT_SECONDS` | **Required** (`0` fails validation) | Socket and command timeout in seconds (e.g., `5`). |
+| `REDIS_PASSWORD` | Optional (blank allowed) | Redis password; recommended in non-local environments. |
+| `JWT_SECRET` | **Required** (empty default) | HS256 signing secret (at least 32 UTF-8 bytes). |
+| `JWT_EXPIRATION_SECONDS` | Optional (`3600`) | Access token lifetime in seconds. |
+| `PAYMENT_WEBHOOK_SECRET` | **Required** (empty default) | HMAC-SHA256 webhook verification secret. |
+| `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` | Optional (`300`) | Allowed webhook timestamp skew in seconds. |
+| `DISPATCH_MAX_RADIUS_METERS` | Optional (`10000`) | Maximum rider search radius in meters. |
+| `EVAL_ACTORS_ENABLED` | Optional (`false`) | Enables `POST /api/eval/actors`. Keep `false` in production. |
+| `WORKERS_ENABLED` | Optional (`false`; `true` in Compose) | Enables `DispatchWorkerScheduler`. |
+| `WORKERS_ID` | Optional (`tomato-worker-1`) | Outbox lease owner identifier. |
+| `DISPATCH_CONSUMER_GROUP` | Optional (`tomato-dispatch-workers`) | Redis Streams consumer group name. |
+| `DISPATCH_CONSUMER_NAME` | Optional (`worker-1`) | Redis Streams consumer name. |
+| `WORKERS_OUTBOX_BATCH_SIZE` | Optional (`25`) | Max outbox rows claimed per poll. |
+| `WORKERS_OUTBOX_LEASE_DURATION` | Optional (`30s`) | Outbox claim lease duration. |
+| `WORKERS_OUTBOX_RETRY_DELAY` | Optional (`5s`) | Backoff after transient publish failure. |
+| `WORKERS_OUTBOX_POLL_INTERVAL` | Optional (`1s`) | Outbox poll interval. |
+| `WORKERS_STREAM_BATCH_SIZE` | Optional (`10`) | Max Redis Stream messages consumed per poll. |
+| `WORKERS_STREAM_BLOCK_TIMEOUT` | Optional (`0s`) | Bounded `XREADGROUP` block timeout. |
+| `WORKERS_STREAM_MIN_IDLE_TIME` | Optional (`60s`) | Idle threshold before `XCLAIM` recovery. |
+| `WORKERS_STREAM_POLL_INTERVAL` | Optional (`1s`) | Stream consumer poll interval. |
+| `WORKERS_EXPIRY_BATCH_SIZE` | Optional (`100`) | Max expired offers processed per sweep. |
+| `WORKERS_EXPIRY_POLL_INTERVAL` | Optional (`5s`) | Expired-offer sweep interval. |
+| `WORKERS_RECOVERY_BATCH_SIZE` | Optional (`100`) | Max stranded orders inspected per sweep. |
+| `WORKERS_RECOVERY_POLL_INTERVAL` | Optional (`5s`) | Recovery sweep interval. |
 
-Docker Compose also supports optional `POSTGRES_DB` (default `tomatolive`) and `APP_PORT` (default `8080`) for container wiring.
+Docker Compose also accepts optional `POSTGRES_DB` (default `tomatolive`) and `APP_PORT` (default `8080`).
 
-### Fixed Runtime Constants
+## How to Run Tests
 
-These values are currently defined in code rather than environment variables:
+### Default suite (no Docker required)
 
-- **Offer TTL:** `30s` (`DispatchService.OFFER_TTL`)
-- **Rider online freshness window:** `60s` (`RiderStateService.ONLINE_THRESHOLD`)
-- **Dispatch Redis Stream key:** `tomato:dispatch:events` (`RedisStreamConstants.DISPATCH_STREAM_KEY`)
+PostgreSQL, Redis, and load integration tests skip automatically when their opt-in environment variables are unset.
 
-## API Endpoints & Documentation
+```powershell
+.\mvnw.cmd test
+```
 
-- **Interactive Swagger UI:** `GET /docs`
-- **OpenAPI JSON:** `GET /v3/api-docs`
-- **Health Check:** `GET /actuator/health` (returns status only; details hidden)
+```bash
+./mvnw test
+```
 
-### Core & Evaluator Routes
+Latest verified result on `0b0fa77`: **`412/412` passing** (`0` failures, `0` errors, `0` skipped).
 
-| Method | Path | Auth | Purpose |
-| --- | --- | --- | --- |
-| `POST` | `/api/auth/register` | Public | Register a customer account. |
-| `POST` | `/api/auth/login` | Public | Authenticate with email/password and obtain HS256 Bearer JWT. |
-| `POST` | `/api/eval/actors` | Public when `EVAL_ACTORS_ENABLED=true` | Create isolated test riders, restaurants (with default menu items), and customers with JWTs. Disabled by default. |
-| `POST` | `/api/orders` | `CUSTOMER` | Create an order using server-side menu prices and `Idempotency-Key`. |
-| `GET` | `/api/orders/{id}` | Owner / assigned rider / `ADMIN` | Retrieve order state. |
-| `POST` | `/api/orders/{id}/status` | Restaurant / assigned rider | Transition status (`PLACED` → `ACCEPTED` / `READY` / `CANCELLED`, `READY` → `PICKED_UP` → `DELIVERED`). |
-| `POST` | `/api/orders/{orderId}/ready` | `RESTAURANT` | Transition an owned order to `READY`. |
-| `GET` | `/api/orders/{id}/track` | Owner / assigned rider / `ADMIN` | Stream live updates over SSE (`text/event-stream`). |
-| `POST` | `/api/payments/webhook` | HMAC signature | Verify and persist `payment.succeeded` / `payment.failed` events. |
-| `PUT` | `/api/riders/me/availability` | `RIDER` | Update authenticated rider availability. |
-| `PUT` | `/api/riders/me/location` | `RIDER` | Update authenticated rider location. |
-| `POST` | `/api/riders/{id}/location` | `RIDER` (own ID only) | Update rider coordinates with `{"lat": ..., "lng": ...}`. |
-| `GET` | `/api/riders/{id}/offers` | `RIDER` (own ID only) | List pending dispatch offers for the rider. |
-| `POST` | `/api/riders/{id}/offers/{offerId}/accept` | `RIDER` (own ID only) | Accept an active dispatch offer and assign the order. |
+### Focused test classes
 
-### Evaluator Bootstrap & Login
+```powershell
+.\mvnw.cmd test "-Dtest=GlobalExceptionHandlerTest,OrderRequestValidationTest"
+```
 
-When `EVAL_ACTORS_ENABLED=true`, bootstrap isolated actors and receive ready-to-use Bearer JWTs:
+```bash
+./mvnw test -Dtest=GlobalExceptionHandlerTest,OrderRequestValidationTest
+```
+
+### Opt-in PostgreSQL 16 & Redis 7 integration tests
+
+Point these variables at **disposable loopback** test instances (safety guards reject non-loopback hosts or unexpected database names; use database `tomato_live_test`):
+
+- PostgreSQL (`@Tag("postgres")`): `TEST_DB_URL` (`jdbc:postgresql://127.0.0.1:<port>/tomato_live_test`), `TEST_DB_USERNAME`, `TEST_DB_PASSWORD`
+- Redis (`@Tag("redis")`): `TEST_REDIS_HOST` (`127.0.0.1`), `TEST_REDIS_PORT`, `TEST_REDIS_DATABASE`, `TEST_REDIS_TIMEOUT_SECONDS`, `TEST_REDIS_PASSWORD`
+
+```powershell
+.\mvnw.cmd test "-Dtest=OrderReadinessPostgresIT,OrderStatusAndQueryPostgresIT,OrderTrackingSsePostgresIT,RestaurantMenuPostgresIT"
+```
+
+Latest targeted PG/Redis integration runs verified:
+- `OrderReadinessPostgresIT` (`17/17`), `OrderStatusAndQueryPostgresIT` (`7/7`), `OrderStatusAndQueryContractTest` (`8/8`), `OrderTrackingSsePostgresIT` (`5/5`), `OpenApiDocumentationContractTest` (`4/4`), `EvaluatorJourneyPostgresIT` (`1/1`) → `42/42` passing (Cycle 50).
+- `RestaurantMenuPostgresIT` (`4/4`), `RestaurantMenuContractTest` (`2/2`), `OrderCreationPostgresIT` (`6/6`), `EvaluatorActorBootstrapPostgresIT` (`14/14`) → passing (Cycle 49).
+- **Test-isolation caveat:** Running all 12+ `@SpringBootTest` PostgreSQL/Redis classes together in one JVM can exceed PostgreSQL's default `max_connections = 100` across cached HikariCP pools and let `DispatchWorkerStartupIT`'s cached scheduler race `DispatchRecoveryObservedIT`'s Mockito spy. Run those suites in smaller groups or individually (both pass in isolation).
+
+### Opt-in dispatch load test (`DispatchLoadIT`)
+
+Exercises 100 riders (capacity `2`), 300 orders over a `120s` window against disposable loopback PostgreSQL 16 and Redis 7 when `TEST_LOAD_ENABLED=true` is set alongside `TEST_DB_*` and `TEST_REDIS_*`:
+
+```powershell
+.\mvnw.cmd test "-Dtest=DispatchLoadIT"
+```
+
+Writes a JSON report to `target/load-reports/dispatch-load-report.json` (gitignored). Last recorded run (Cycle 45, prior to Cycles 47–50): `300/300` orders submitted and delivered in `120.08 s`, `overallPassed: true`.
+
+## API Endpoints
+
+All authenticated endpoints require `Authorization: Bearer <jwt>`. Errors use the standardized `ApiError` JSON body (`timestamp`, `status`, `error`, `message`, `path`, `code`, `details`).
+
+### Authentication
+
+| Method | Path | Auth | Request | Response | Key Errors |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/api/auth/register` | Public | `name`, `email`, `password` (`8` chars–`72` UTF-8 bytes) | `201`: `userId`, `customerId`, `name`, `email`, `role` | `400 VALIDATION_ERROR`, `409` duplicate email |
+| `POST` | `/api/auth/login` | Public | `email`, `password` | `200`: `accessToken`, `tokenType`, `expiresIn` | `400 VALIDATION_ERROR`, `401` invalid credentials |
+
+### Restaurant Menu & Readiness
+
+| Method | Path | Auth / Role | Request | Response | Key Errors |
+| --- | --- | --- | --- | --- | --- |
+| `GET` | `/api/restaurants/{id}/menu` | Any authenticated role | Path `id` (restaurant UUID) | `200`: `restaurantId`, `items[]` (`id`, `name`, `price`, `available`) | `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `404 RESTAURANT_NOT_FOUND` |
+| `POST` | `/api/orders/{orderId}/ready` | `RESTAURANT` (owner) | Path `orderId` | `200`: `orderId`, `status`, `paymentStatus` | `401`, `403 FORBIDDEN`, `404 ORDER_NOT_FOUND`, `409 INVALID_ORDER_TRANSITION` |
+
+### Order Creation & Retrieval
+
+| Method | Path | Auth / Role | Request | Response | Key Errors |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/api/orders` | `CUSTOMER` | Header `Idempotency-Key`; body: `restaurantId`, `deliveryLatitude`, `deliveryLongitude`, `items[]` (`1`–`50` items; `menuItemId`, `quantity` `1`–`100`) | `201`: `orderId`, `customerId`, `restaurantId`, `status`, `paymentStatus`, `totalAmount`, `deliveryLatitude`, `deliveryLongitude`, `items[]`, `createdAt` | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN`, `404 MENU_ITEM_NOT_FOUND`, `409 MENU_ITEM_UNAVAILABLE` / `IDEMPOTENCY_KEY_CONFLICT` |
+| `GET` | `/api/orders/{id}` | Owning `CUSTOMER`, owning `RESTAURANT`, assigned `RIDER`, or `ADMIN` | Path `id` | `200`: same `OrderResponse` shape as `POST /api/orders` (`orderId`, `totalAmount`, etc.) | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN`, `404 ORDER_NOT_FOUND` |
+
+### Order Status Updates
+
+| Method | Path | Auth / Role | Request | Response | Key Errors |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/api/orders/{id}/status` | `RESTAURANT` (owner: `ACCEPTED`, `READY`, `CANCELLED`) or assigned `RIDER` (`PICKED_UP`, `DELIVERED`) | `{"status":"ACCEPTED"}` (valid enum: `PLACED`, `ACCEPTED`, `READY`, `PICKED_UP`, `DELIVERED`, `CANCELLED`) | `200`: `orderId`, `status`, `paymentStatus` | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN`, `404 ORDER_NOT_FOUND`, `409 INVALID_ORDER_TRANSITION` |
+
+### Payment Webhook
+
+| Method | Path | Auth | Request | Response | Key Errors |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/api/payments/webhook` | HMAC-SHA256 (`X-Signature` or `Stripe-Signature`: `t=<unix>,v1=<hex>`) | Nested format: `{"id":"...","type":"payment.succeeded","data":{"order_id":"...","amount":150.00}}` (or flat format). Supports `payment.succeeded` and `payment.failed`. | `200` (empty body; duplicate identical replays are idempotent) | `400 INVALID_WEBHOOK_EVENT`, `401 INVALID_WEBHOOK_SIGNATURE`, `404 ORDER_NOT_FOUND`, `409 PAYMENT_AMOUNT_MISMATCH` / `PAYMENT_CURRENCY_MISMATCH` / `PAYMENT_STATE_CONFLICT` / `ORDER_CANCELLED` / `WEBHOOK_EVENT_CONFLICT` |
+
+### Rider Location, Offers & Acceptance
+
+| Method | Path | Auth / Role | Request | Response | Key Errors |
+| --- | --- | --- | --- | --- | --- |
+| `PUT` | `/api/riders/me/availability` | `RIDER` | `{"available":true}` | `200`: `riderId`, `available`, `online`, `latitude`, `longitude`, `locationUpdatedAt` | `400 VALIDATION_ERROR`, `401`, `403`, `404 RIDER_NOT_FOUND` |
+| `PUT` | `/api/riders/me/location` | `RIDER` | `{"latitude":17.385,"longitude":78.4867}` | `200`: `RiderStatusResponse` | `400 VALIDATION_ERROR`, `401`, `403`, `404 RIDER_NOT_FOUND` |
+| `POST` | `/api/riders/{id}/location` | `RIDER` (own ID only) | `{"lat":17.385,"lng":78.4867}` | `200`: `RiderStatusResponse` | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN`, `404 RIDER_NOT_FOUND` |
+| `GET` | `/api/riders/{id}/offers` | `RIDER` (own ID only) | Path `id` | `200`: `{"offers":[{"offer_id":"...","order_id":"..."}]}` | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN`, `404 RIDER_NOT_FOUND` |
+| `POST` | `/api/riders/{id}/offers/{offerId}/accept` | `RIDER` (own ID only) | Path `id`, `offerId` | `200`: `offer_id`, `order_id`, `rider_id`, `status` | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN`, `404 RIDER_NOT_FOUND` / `OFFER_NOT_FOUND`, `409 OFFER_EXPIRED` / `OFFER_NOT_PENDING` |
+
+### Order Tracking (SSE)
+
+| Method | Path | Auth / Role | Response | Key Errors |
+| --- | --- | --- | --- | --- |
+| `GET` | `/api/orders/{id}/track` | Owning `CUSTOMER`, owning `RESTAURANT`, assigned `RIDER`, or `ADMIN` | `200` `text/event-stream` (`X-Accel-Buffering: no`, `Cache-Control: no-cache, no-store, max-age=0, must-revalidate`), named event `order-tracking`: `order_id`, `status`, `rider_id`, `rider_lat`, `rider_lng`, `location_updated_at` (rider fields are `null` until assigned) | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN`, `404 ORDER_NOT_FOUND`, `429 TOO_MANY_SUBSCRIBERS`, `503 SERVICE_SHUTTING_DOWN` |
+
+Order tracking is implemented strictly via SSE (no WebSocket endpoint exists).
+
+### Evaluator Actor Bootstrap & Operations
+
+| Method | Path | Auth | Request / Behavior | Response |
+| --- | --- | --- | --- | --- |
+| `POST` | `/api/eval/actors` | Public only when `EVAL_ACTORS_ENABLED=true` (disabled by default) | `riders` (`0`–`50`), `restaurants` (`0`–`50`), `customers` (`0`–`50`), `near` (`lat`, `lng`), `rider_capacity` (`1`–`2`) | `201`: `riders[]`, `restaurants[]`, `customers[]` (each: `id`, `user_id`, `token`) |
+| `GET` | `/actuator/health` | Public | Readiness probe | `200`: `{"status":"UP"}` |
+| `GET` | `/docs` | Public | Interactive Swagger UI | Redirects / serves Swagger UI |
+| `GET` | `/v3/api-docs` | Public | OpenAPI 3 JSON specification | `200` JSON |
+
+## Demo Credentials / Live URL
+
+- **Live URL:** Not deployed yet. Hosting provisioning is pending a paid plan (free database/Redis/web tiers do not satisfy persistence and continuous-uptime requirements).
+- **Static demo credentials:** None are committed or hardcoded. Register standard customers via `POST /api/auth/register` and sign in via `POST /api/auth/login`.
+- **Dynamic local/evaluation actors:** When `EVAL_ACTORS_ENABLED=true` is set in an isolated environment, create fresh riders, restaurants, and customers with ready-to-use Bearer JWTs in one call:
 
 ```bash
 curl -s -X POST http://localhost:8080/api/eval/actors \
@@ -151,78 +291,4 @@ curl -s -X POST http://localhost:8080/api/eval/actors \
   -d '{"riders":2,"restaurants":1,"customers":1,"near":{"lat":17.385,"lng":78.4867},"rider_capacity":2}'
 ```
 
-Each bootstrapped restaurant is transactionally seeded with available menu items (`Classic Dosa` at `150.00` INR and `Filter Coffee` at `60.00` INR) so `POST /api/orders` works immediately. Standard users can also authenticate with `POST /api/auth/login` using `{ "email": "...", "password": "..." }`.
-
-### Payment Webhook Signing
-
-`POST /api/payments/webhook` verifies the exact raw request body using HMAC-SHA256 with `PAYMENT_WEBHOOK_SECRET` before JSON parsing. Both `X-Signature` and `Stripe-Signature` headers are supported:
-
-```
-X-Signature: t=<unix-epoch-seconds>,v1=<hex-hmac-sha256>
-```
-
-The signed message is `<t>.<exact-raw-request-body>`. Supported payloads include the nested evaluator format:
-
-```json
-{
-  "id": "evt_123",
-  "type": "payment.succeeded",
-  "data": {
-    "order_id": "00000000-0000-0000-0000-000000000000",
-    "amount": 150.00
-  }
-}
-```
-
-### SSE Order Tracking
-
-`GET /api/orders/{id}/track` emits named `order-tracking` events (`text/event-stream`):
-
-```json
-{
-  "order_id": "00000000-0000-0000-0000-000000000000",
-  "status": "READY",
-  "rider_id": "00000000-0000-0000-0000-000000000000",
-  "rider_lat": 17.392,
-  "rider_lng": 78.492,
-  "location_updated_at": "2026-12-24T18:30:00Z"
-}
-```
-
-Rider fields are `null` until a rider is assigned. On application shutdown, `OrderTrackingBroadcaster` completes active emitters cleanly via `DisposableBean`.
-
-### Background Dispatch Semantics
-
-Dispatch begins only after **both** payment status is `SUCCEEDED` and order status is `READY`. When both hold, `ORDER_READY_FOR_DISPATCH` is written to `outbox_events` in the same PostgreSQL transaction. When `WORKERS_ENABLED=true`, `DispatchWorkerScheduler` runs three non-overlapping tasks:
-
-1. **Outbox publisher:** Claims eligible rows with `FOR UPDATE SKIP LOCKED` and per-claim UUID `lock_token` fencing, publishes to `tomato:dispatch:events`, and marks rows published.
-2. **Stream consumer:** Reads new messages with `XREADGROUP`, recovers idle pending messages with paginated `XCLAIM`, executes `DispatchService.handleStreamEvent`, and acknowledges only after successful processing (at-least-once).
-3. **Expiry sweeper:** Processes expired `PENDING` offers in bounded batches, releases reserved capacity, and durably requeues dispatch outbox work for reassignment.
-
-## Testing
-
-Default suite (no Docker required; PostgreSQL and Redis integration tests skip automatically when env vars are unset):
-
-```powershell
-.\mvnw.cmd test
-```
-
-Opt-in PostgreSQL and Redis integration tests require disposable loopback instances and these environment variables:
-
-- PostgreSQL (`@Tag("postgres")`): `TEST_DB_URL` (`jdbc:postgresql://127.0.0.1:<port>/tomato_live_test`), `TEST_DB_USERNAME`, `TEST_DB_PASSWORD`
-- Redis (`@Tag("redis")`): `TEST_REDIS_HOST` (`127.0.0.1`), `TEST_REDIS_PORT`, `TEST_REDIS_DATABASE`, `TEST_REDIS_TIMEOUT_SECONDS`, `TEST_REDIS_PASSWORD`
-
-Run a targeted IT:
-
-```powershell
-.\mvnw.cmd test -Dtest=EvaluatorJourneyPostgresIT
-```
-
-## Current Status & Limitations
-
-- **Currency:** INR only (enforced by `V7__add_order_currency.sql`).
-- **ETA:** Not computed or emitted in SSE payloads; no fabricated ETA is returned.
-- **SSE delivery:** In-memory per application instance (`OrderTrackingBroadcaster`). Horizontal multi-instance SSE fan-out is not implemented.
-- **Rider offer rejection endpoint:** Service-level offer rejection and expiry reassignment are implemented; no public HTTP endpoint for explicit rider rejection is exposed.
-- **Offline packaging:** Building the executable JAR requires cached `spring-boot-buildpack-platform` / `spring-boot-loader-tools` artifacts or network access to Maven Central during `docker build`.
-- **Public deployment:** Not deployed to a public URL yet; Docker Compose and container build configuration are provided for deployment.
+Each bootstrapped restaurant is transactionally seeded with available menu items (`Classic Dosa` at `150.00` INR and `Filter Coffee` at `60.00` INR), discoverable via `GET /api/restaurants/{id}/menu` using any returned actor token. Keep `EVAL_ACTORS_ENABLED=false` outside isolated evaluation environments.
