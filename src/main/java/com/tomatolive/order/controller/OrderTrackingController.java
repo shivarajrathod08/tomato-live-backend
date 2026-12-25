@@ -11,6 +11,7 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import jakarta.servlet.http.HttpServletResponse;
 import java.util.UUID;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -69,9 +70,12 @@ public class OrderTrackingController {
             })
     public SseEmitter trackOrder(
             @PathVariable("id") UUID orderId,
-            Authentication authentication) {
+            Authentication authentication,
+            HttpServletResponse response) {
         AuthenticatedPrincipal principal = (AuthenticatedPrincipal) authentication.getPrincipal();
         orderStatusService.authorizeOrderAccess(principal, orderId);
-        return orderTrackingBroadcaster.subscribe(orderId);
+        SseEmitter emitter = orderTrackingBroadcaster.subscribe(orderId);
+        response.setHeader("X-Accel-Buffering", "no");
+        return emitter;
     }
 }
