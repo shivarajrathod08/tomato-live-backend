@@ -7,12 +7,12 @@ import java.util.List;
 import java.util.UUID;
 
 public record OrderResponse(
-        UUID orderId,
+        UUID id,
         UUID customerId,
         UUID restaurantId,
         String status,
         String paymentStatus,
-        BigDecimal totalAmount,
+        BigDecimal total,
         double deliveryLatitude,
         double deliveryLongitude,
         List<OrderItemResponse> items,
