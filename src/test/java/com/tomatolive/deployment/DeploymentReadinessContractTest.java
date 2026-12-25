@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.yaml.snakeyaml.Yaml;
 
 class DeploymentReadinessContractTest {
 
@@ -27,6 +28,7 @@ class DeploymentReadinessContractTest {
     private static final Path APPLICATION_YML = Path.of("src/main/resources/application.yml");
     private static final Path DOCKERFILE = Path.of("Dockerfile");
     private static final Path DOCKER_COMPOSE = Path.of("docker-compose.yml");
+    private static final Path RENDER_YAML = Path.of("render.yaml");
     private static final Path README = Path.of("README.md");
 
     @Test
@@ -102,6 +104,72 @@ class DeploymentReadinessContractTest {
         assertThat(broadcaster).isInstanceOf(DisposableBean.class);
         ((DisposableBean) broadcaster).destroy();
         assertThat(completed.get()).isTrue();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void renderBlueprintUsesOnlyFreePlansAndBindsRealApplicationProperties() throws IOException {
+        assertThat(RENDER_YAML).as("render.yaml must exist").exists();
+
+        Map<String, Object> blueprint = new Yaml().load(Files.readString(RENDER_YAML, StandardCharsets.UTF_8));
+        assertThat(blueprint).containsOnlyKeys("services");
+
+        List<Map<String, Object>> services = (List<Map<String, Object>>) blueprint.get("services");
+        assertThat(services).hasSize(2);
+
+        Map<String, Object> kv = services.stream()
+                .filter(service -> "keyvalue".equals(service.get("type")))
+                .findFirst()
+                .orElseThrow();
+        assertThat(kv.get("name")).isEqualTo("tomato-live-redis");
+        assertThat(kv.get("plan")).isEqualTo("free");
+        assertThat(kv.get("maxmemoryPolicy")).isEqualTo("noeviction");
+        assertThat((List<?>) kv.get("ipAllowList")).isEmpty();
+
+        Map<String, Object> web = services.stream()
+                .filter(service -> "web".equals(service.get("type")))
+                .findFirst()
+                .orElseThrow();
+        assertThat(web.get("name")).isEqualTo("tomato-live-backend");
+        assertThat(web.get("runtime")).isEqualTo("docker");
+        assertThat(web.get("plan")).isEqualTo("free");
+        assertThat(web.get("dockerfilePath")).isEqualTo("./Dockerfile");
+        assertThat(web.get("healthCheckPath")).isEqualTo("/actuator/health");
+
+        String applicationYaml = Files.readString(APPLICATION_YML, StandardCharsets.UTF_8);
+        List<Map<String, Object>> envVars = (List<Map<String, Object>>) web.get("envVars");
+        Map<String, Map<String, Object>> envByKey = new LinkedHashMap<>();
+        for (Map<String, Object> entry : envVars) {
+            envByKey.put((String) entry.get("key"), entry);
+        }
+
+        assertThat(envByKey).doesNotContainKey("SERVER_PORT");
+        List<String> unboundKeys = envByKey.keySet().stream()
+                .filter(key -> !applicationYaml.contains("${" + key))
+                .toList();
+        assertThat(unboundKeys).isEmpty();
+
+        assertThat(envByKey.get("DB_URL")).containsEntry("sync", false);
+        assertThat(envByKey.get("DB_USERNAME")).containsEntry("sync", false);
+        assertThat(envByKey.get("DB_PASSWORD")).containsEntry("sync", false);
+        assertThat(envByKey.get("PAYMENT_WEBHOOK_SECRET")).containsEntry("sync", false);
+        assertThat(envByKey.get("JWT_SECRET")).containsEntry("generateValue", true);
+        assertThat(envByKey.get("EVAL_ACTORS_ENABLED")).containsEntry("value", "false");
+        assertThat(envByKey.get("WORKERS_ENABLED")).containsEntry("value", "true");
+        assertThat(envByKey.get("REDIS_PASSWORD")).containsEntry("value", "");
+        assertThat(envByKey.get("REDIS_DATABASE")).containsEntry("value", "0");
+        assertThat(envByKey.get("REDIS_TIMEOUT_SECONDS")).containsEntry("value", "5");
+
+        Map<String, Object> redisHostRef = (Map<String, Object>) envByKey.get("REDIS_HOST").get("fromService");
+        Map<String, Object> redisPortRef = (Map<String, Object>) envByKey.get("REDIS_PORT").get("fromService");
+        assertThat(redisHostRef)
+                .containsEntry("type", "keyvalue")
+                .containsEntry("name", "tomato-live-redis")
+                .containsEntry("property", "host");
+        assertThat(redisPortRef)
+                .containsEntry("type", "keyvalue")
+                .containsEntry("name", "tomato-live-redis")
+                .containsEntry("property", "port");
     }
 
     private Map<String, String> parseEnvFile(Path path) throws IOException {
