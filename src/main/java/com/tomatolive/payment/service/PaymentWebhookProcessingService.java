@@ -30,6 +30,7 @@ public class PaymentWebhookProcessingService {
     private static final String STATUS_SUCCEEDED = "SUCCEEDED";
     private static final String STATUS_FAILED = "FAILED";
     private static final String STATUS_READY = "READY";
+    private static final String STATUS_CANCELLED = "CANCELLED";
     private static final String OUTBOX_AGGREGATE_TYPE_ORDER = "ORDER";
     private static final String OUTBOX_EVENT_PAYMENT_SUCCEEDED = "ORDER_PAYMENT_SUCCEEDED";
     private static final String OUTBOX_EVENT_READY_FOR_DISPATCH = "ORDER_READY_FOR_DISPATCH";
@@ -90,6 +91,9 @@ public class PaymentWebhookProcessingService {
         }
         if (STATUS_SUCCEEDED.equals(order.paymentStatus())) {
             throw conflict("PAYMENT_STATE_CONFLICT", "Order payment has already succeeded.");
+        }
+        if (STATUS_SUCCEEDED.equals(targetStatus) && STATUS_CANCELLED.equals(order.status())) {
+            throw conflict("ORDER_CANCELLED", "Payment cannot succeed for a cancelled order.");
         }
 
         UUID paymentId = UUID.randomUUID();
