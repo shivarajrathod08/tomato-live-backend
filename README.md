@@ -46,9 +46,9 @@ flowchart LR
 | M3 — Transactional Outbox & Redis Streams Dispatch | Implemented & verified locally | `outbox_events` (`V4`/`V8`), `FOR UPDATE SKIP LOCKED`, `lock_token` fencing, `XREADGROUP` / `XCLAIM`, recovery sweep (`V10`) |
 | M4 — Rider Availability, Location, Offers & Concurrency | Implemented & verified locally | `60s` freshness, `30s` offer TTL, `order → offer → rider` locking, capacity `1`–`2`, evaluator actor bootstrap up to `100` riders |
 | M5 — Live Order Tracking (SSE) & Deterministic ETA | Implemented & verified locally | `GET /api/orders/{id}/track` (`order-tracking`), `eta_minutes`/`eta_available` via shared `EtaCalculator` (`25 km/h` straight-line Haversine) |
-| M6 — OpenAPI Spec, Docs & Deployment Blueprint | Implemented & verified locally | `/docs`, `/v3/api-docs`, `Dockerfile`, `docker-compose.yml`, free-tier `render.yaml`, `README.md`, `ARCHITECTURE.md` |
+| M6 — OpenAPI Spec, Docs & Deployment Blueprint | Implemented & live docs/health verified | `/swagger-ui/index.html` (`200`), `/docs` (`302` redirect), `/v3/api-docs` (`200`), `/actuator/health` (`200 UP`); `Dockerfile`, `docker-compose.yml`, free-tier `render.yaml`, `README.md`, `ARCHITECTURE.md` |
 | M7 — Grounded AI Customer Support | Implemented & mocked-tested locally | `POST /api/support/ask`, `gemini-3.5-flash-lite`, 4 read-only tools, `DelayClassifier`, shared ETA; **live Gemini API call not yet verified** |
-| G1 — Evaluator Bootstrap (`POST /api/eval/actors`) | Implemented & verified locally | Default disabled (`EVAL_ACTORS_ENABLED=false`), supports up to `100` riders, returns `capacity` on riders, seeds restaurant menus |
+| G1 — Evaluator Bootstrap (`POST /api/eval/actors`) | Implemented & verified locally | Default disabled (`EVAL_ACTORS_ENABLED=false`, omitted from live OpenAPI when disabled), supports up to `100` riders, returns `capacity` on riders, seeds restaurant menus |
 | G2 — Moving-Rider Simulator | Not implemented | No built-in moving-rider simulator service or endpoint exists; tests drive `POST /api/riders/{id}/location` directly |
 
 ### Key Limitations & Trade-offs
@@ -56,7 +56,9 @@ flowchart LR
 - **Single-instance SSE state:** `OrderTrackingBroadcaster` stores subscribers in memory. Deploy a single replica unless a cross-instance pub/sub fan-out layer is added.
 - **Spatial lookup without spatial index:** Eligible-rider matching uses Haversine distance over `riders` rows in PostgreSQL rather than PostGIS or Redis GEO.
 - **ETA simplifications:** Straight-line Haversine distance at `25 km/h` rounded up to whole minutes; no live traffic, road-network routing, or restaurant preparation time.
-- **Live external verification pending:** Live Gemini API execution, Render Free + Neon Free + Valkey Free deployment, and live Valkey Streams compatibility have not yet been executed against external providers.
+- **Live external verification scope:** Read-only deployment checks passed against Render (`/` `401` expected, `/actuator/health` `200 UP`, `/docs` `302`, `/swagger-ui/index.html` `200`, `/v3/api-docs` `200`). Live end-to-end write workflows (orders, payment webhooks, Valkey Streams dispatch, offer acceptance, live SSE/ETA) and live Gemini API execution (`POST /api/support/ask`) have **not** been independently verified in this audit.
+- **Rider location response `online: false` rounding edge case:** On Linux, `Clock.systemUTC()` returns nanosecond precision while PostgreSQL `TIMESTAMPTZ` stores microseconds and rounds sub-microsecond nanoseconds `>= 500` upward. `RiderStateService` reads back `location_updated_at` from `RETURNING` and immediately evaluates `!Duration.between(locationUpdatedAt, now).isNegative()`, which can return `online: false` on roughly half of immediate location-update responses (dispatch worker checks later are unaffected).
+- **Unimplemented good-to-have features:** Beyond `G2` (moving-rider simulator), batch dispatch, surge-aware assignment, and general API rate limiting are not implemented (only the `50`-subscriber SSE cap per order exists).
 - **Free-tier hosting trade-offs:** Render Free sleeps after `15` minutes idle (`~1 min` cold start) and Valkey Free (`25 MB` RAM, `50` connections) has no disk persistence; PostgreSQL remains the durable source of truth and the recovery sweep requeues undispatched `READY` + `SUCCEEDED` orders after a restart.
 - **Plaintext Redis client config:** `RedisConfiguration` configures standalone host, port, database, timeout, and optional password without TLS (`rediss://`) or ACL username support.
 - **No SSE keep-alive heartbeat:** Silent streams rely on the `300s` `SseEmitter` timeout and proxy settings.
@@ -66,7 +68,10 @@ flowchart LR
 
 ### AI Usage Log
 
-AI coding assistants were used during development for implementation assistance, debugging, test generation, and documentation drafting (including reviewing requirements, identifying edge cases, structuring TDD cycles, and drafting Markdown docs). All resulting code, migrations, tests, and documentation were reviewed and verified by the developer through automated offline and container-backed integration tests. No AI-generated live URLs, credentials, or unverified test results are claimed as completed.
+- **GitHub Copilot:** Assisted with implementation guidance, debugging, test planning, and documentation support.
+- **Google Antigravity:** Assisted with workspace inspection, TDD cycle execution, PostgreSQL/Redis integration verification, code/documentation audits, and repository maintenance.
+- **ChatGPT:** Assisted with requirements breakdown, architecture and contract review, debugging ideas, and documentation drafting.
+- All suggestions, code, tests, and documentation were reviewed and validated by the developer, who retained responsibility for the final implementation and testing. No unverified test results, live flows, or credentials are claimed as completed.
 
 ## Tech Stack & Trade-offs
 
@@ -277,7 +282,9 @@ All authenticated endpoints require `Authorization: Bearer <jwt>`. Errors use th
 
 | Method | Path | Auth | Request | Response | Key Errors |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/payments/webhook` | HMAC-SHA256 (`X-Signature` or `Stripe-Signature`: `t=<unix>,v1=<hex>` over `<t>.<raw-body>`) | Nested evaluator format: `{"id":"...","type":"payment.succeeded","data":{"order_id":"...","amount":150.00}}` (or flat format). Supports `payment.succeeded` and `payment.failed`. | `200` (empty body; duplicate identical replays are idempotent) | `400 INVALID_WEBHOOK_EVENT`, `401 INVALID_WEBHOOK_SIGNATURE`, `404 ORDER_NOT_FOUND`, `409 PAYMENT_AMOUNT_MISMATCH` / `PAYMENT_CURRENCY_MISMATCH` / `PAYMENT_STATE_CONFLICT` / `ORDER_CANCELLED` / `WEBHOOK_EVENT_CONFLICT` |
+| `POST` | `/api/payments/webhook` | HMAC-SHA256 (`X-Signature` or `Stripe-Signature`: `t=<unix_seconds>,v1=<hex_hmac>` over `<timestamp>.<raw_request_body>`) | Nested evaluator format: `{"id":"...","type":"payment.succeeded","data":{"order_id":"...","amount":150.00}}` (or flat format). Supports `payment.succeeded` and `payment.failed`. | `200` (empty body; duplicate identical replays are idempotent) | `400 INVALID_WEBHOOK_EVENT`, `401 INVALID_WEBHOOK_SIGNATURE`, `404 ORDER_NOT_FOUND`, `409 PAYMENT_AMOUNT_MISMATCH` / `PAYMENT_CURRENCY_MISMATCH` / `PAYMENT_STATE_CONFLICT` / `ORDER_CANCELLED` / `WEBHOOK_EVENT_CONFLICT` |
+
+Configure the signing secret via `PAYMENT_WEBHOOK_SECRET` in the deployment environment (for evaluator deployments, set it to `<EVALUATOR_SUPPLIED_WEBHOOK_SECRET>`; never commit real secrets to the repository). Signature verification runs against the exact raw request bytes before JSON parsing.
 
 ### Rider Location, Offers & Acceptance
 
@@ -311,12 +318,20 @@ Order tracking is implemented strictly via SSE (no WebSocket endpoint exists).
 | --- | --- | --- | --- | --- |
 | `POST` | `/api/eval/actors` | Public only when `EVAL_ACTORS_ENABLED=true` (disabled by default) | `riders` (`0`–`100`), `restaurants` (`0`–`50`), `customers` (`0`–`50`), `near` (`lat`, `lng`), `rider_capacity` (`1`–`2`) | `201`: `riders[]` (`id`, `user_id`, `token`, `capacity`), `restaurants[]` (`id`, `user_id`, `token`), `customers[]` (`id`, `user_id`, `token`) |
 | `GET` | `/actuator/health` | Public | Readiness probe | `200`: `{"status":"UP"}` |
-| `GET` | `/docs` | Public | Interactive Swagger UI | Redirects / serves Swagger UI |
+| `GET` | `/docs` | Public | Interactive Swagger UI redirect | `302` → `/swagger-ui/index.html` |
+| `GET` | `/swagger-ui/index.html` | Public | Interactive Swagger UI | `200` HTML |
 | `GET` | `/v3/api-docs` | Public | OpenAPI 3 JSON specification | `200` JSON |
+
+> **Note on `POST /api/eval/actors` in OpenAPI:** `EvalActorsController` is implemented and tested locally (`EvaluatorActorBootstrapPostgresIT` `15/15`), but annotated with `@ConditionalOnProperty(name = "tomato.eval.actors-enabled", havingValue = "true")`. When `EVAL_ACTORS_ENABLED=false` (the default and the value in `render.yaml`), Spring does not register the controller bean, so `/api/eval/actors` is intentionally omitted from live `/v3/api-docs` and Swagger UI until enabled.
 
 ## Demo Credentials / Live URL
 
-- **Live URL:** `<DEPLOYED_URL>` (not deployed yet; free-tier blueprint is ready in `render.yaml` for Render Free + Neon Free + Valkey Free).
+- **Live API Base URL:** https://tomato-live-backend-md4k.onrender.com
+- **Swagger UI (primary interactive docs):** https://tomato-live-backend-md4k.onrender.com/swagger-ui/index.html (verified `200 OK`; `/docs` returns `302` redirect here)
+- **OpenAPI JSON:** https://tomato-live-backend-md4k.onrender.com/v3/api-docs (verified `200 OK`, OpenAPI `3.1.0`, `15` paths while `EVAL_ACTORS_ENABLED=false`)
+- **Health endpoint:** https://tomato-live-backend-md4k.onrender.com/actuator/health (verified `200 OK`, `{"status":"UP","groups":["liveness","readiness"]}`)
+- **Root `/` behavior:** Requesting `https://tomato-live-backend-md4k.onrender.com/` returns `401 Unauthorized` because authentication is required by default for unpermitted routes (`SecurityConfiguration`). This is expected and does **not** indicate that the deployment is unavailable. Documentation (`/swagger-ui/index.html`, `/docs`, `/v3/api-docs`) and `/actuator/health` are public; API operations require a Bearer JWT (except `/api/auth/register`, `/api/auth/login`, HMAC-signed `/api/payments/webhook`, and `/api/eval/actors` when enabled).
+- **Live verification caveat:** Only the read-only endpoints above were verified in this audit; live end-to-end write workflows and live Gemini API execution (`POST /api/support/ask`) were not re-executed here.
 - **Static demo credentials:** None are committed or hardcoded. Register standard customers via `POST /api/auth/register` and sign in via `POST /api/auth/login`.
 - **Dynamic evaluation actors:** Evaluator actors can be created **only** when `EVAL_ACTORS_ENABLED=true` is set in an isolated environment (supports up to `100` riders per request; keep `false` in production):
 
