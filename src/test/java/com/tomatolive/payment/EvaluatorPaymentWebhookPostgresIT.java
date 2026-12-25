@@ -181,6 +181,37 @@ class EvaluatorPaymentWebhookPostgresIT {
                 .isZero();
     }
 
+    @Test
+    void rejectsSuccessfulPaymentWebhookForCancelledOrderAndRollsBackMutations() throws Exception {
+        jdbcTemplate.update("UPDATE orders SET status = 'CANCELLED' WHERE id = ?", orderId);
+        byte[] rawBody = ("""
+                {"id":"evt_eval_cancelled","type":"payment.succeeded","data":{"order_id":"%s","amount":499.00}}
+                """.formatted(orderId)).getBytes(StandardCharsets.UTF_8);
+
+        ResponseEntity<String> response = postWebhook(rawBody, sign(rawBody));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        JsonNode json = objectMapper.readTree(response.getBody());
+        assertThat(json.get("status").asInt()).isEqualTo(409);
+        assertThat(json.get("error").asText()).isEqualTo("CONFLICT");
+        assertThat(json.get("code").asText()).isEqualTo("ORDER_CANCELLED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM orders WHERE id = ?", String.class, orderId))
+                .isEqualTo("CANCELLED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT payment_status FROM orders WHERE id = ?", String.class, orderId))
+                .isEqualTo("PENDING");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM payments WHERE order_id = ?", Integer.class, orderId))
+                .isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM payment_webhook_events WHERE event_id = ?", Integer.class, "evt_eval_cancelled"))
+                .isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id = ?", Integer.class, orderId))
+                .isZero();
+    }
+
     private ResponseEntity<String> postWebhook(byte[] rawBody, String signatureHeader) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
