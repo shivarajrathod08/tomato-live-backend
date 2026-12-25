@@ -35,6 +35,7 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -151,6 +152,108 @@ class RestaurantMenuPostgresIT {
         assertThat(items.get(1).get("name").asText()).isEqualTo("Filter Coffee");
         assertThat(new BigDecimal(items.get(1).get("price").asText())).isEqualByComparingTo("60.00");
         assertThat(items.get(1).get("available").asBoolean()).isTrue();
+    }
+
+    @Test
+    void isolatesMenuItemsPerRestaurantAndReturnsEmptyListWhenNoItemsExist() throws Exception {
+        UUID otherRestaurantUserId = UUID.randomUUID();
+        UUID otherRestaurantId = UUID.randomUUID();
+        UUID emptyRestaurantUserId = UUID.randomUUID();
+        UUID emptyRestaurantId = UUID.randomUUID();
+        OffsetDateTime now = OffsetDateTime.ofInstant(FIXED_NOW, ZoneOffset.UTC);
+
+        insertUser(otherRestaurantUserId, "other-menu-rest@example.com", "RESTAURANT");
+        insertUser(emptyRestaurantUserId, "empty-menu-rest@example.com", "RESTAURANT");
+        jdbcTemplate.update(
+                "INSERT INTO restaurants (id, user_id, name, latitude, longitude) VALUES (?, ?, ?, 17.41, 78.51)",
+                otherRestaurantId, otherRestaurantUserId, "Other Bistro");
+        jdbcTemplate.update(
+                "INSERT INTO restaurants (id, user_id, name, latitude, longitude) VALUES (?, ?, ?, 17.42, 78.52)",
+                emptyRestaurantId, emptyRestaurantUserId, "Empty Bistro");
+        insertMenuItem(UUID.randomUUID(), otherRestaurantId, "Other Dish", new BigDecimal("250.00"), true, now);
+
+        String customerToken = signJwt(customerUserId, "CUSTOMER");
+        ResponseEntity<String> menuResponse = getJson("/api/restaurants/" + restaurantId + "/menu", customerToken);
+        assertThat(menuResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode menuJson = objectMapper.readTree(menuResponse.getBody());
+        assertThat(menuJson.get("items")).hasSize(2);
+        assertThat(menuResponse.getBody()).doesNotContain("Other Dish");
+
+        ResponseEntity<String> emptyResponse =
+                getJson("/api/restaurants/" + emptyRestaurantId + "/menu", customerToken);
+        assertThat(emptyResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode emptyJson = objectMapper.readTree(emptyResponse.getBody());
+        assertThat(emptyJson.get("restaurantId").asText()).isEqualTo(emptyRestaurantId.toString());
+        assertThat(emptyJson.get("items")).isEmpty();
+    }
+
+    @Test
+    void rejectsUnknownMalformedAndUnauthenticatedMenuRequests() throws Exception {
+        String customerToken = signJwt(customerUserId, "CUSTOMER");
+
+        assertError(getJson("/api/restaurants/" + UUID.randomUUID() + "/menu", customerToken),
+                HttpStatus.NOT_FOUND, "RESTAURANT_NOT_FOUND");
+        assertError(getJson("/api/restaurants/not-a-uuid/menu", customerToken),
+                HttpStatus.BAD_REQUEST, "VALIDATION_ERROR");
+        assertError(getJson("/api/restaurants/" + restaurantId + "/menu", null),
+                HttpStatus.UNAUTHORIZED, "UNAUTHORIZED");
+    }
+
+    @Test
+    void retrievesSeededMenuFromEvalActorsAndCreatesOrderUsingReturnedIds() throws Exception {
+        String bootstrapBody = """
+                {"riders":1,"restaurants":1,"customers":1,"near":{"lat":17.385,"lng":78.4867},"rider_capacity":2}
+                """;
+        ResponseEntity<String> bootstrapResp =
+                postJson("/api/eval/actors", bootstrapBody, null, null);
+        assertThat(bootstrapResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        JsonNode actors = objectMapper.readTree(bootstrapResp.getBody());
+        UUID seededRestaurantId = UUID.fromString(actors.get("restaurants").get(0).get("id").asText());
+        String customerToken = actors.get("customers").get(0).get("token").asText();
+
+        ResponseEntity<String> menuResp =
+                getJson("/api/restaurants/" + seededRestaurantId + "/menu", customerToken);
+        assertThat(menuResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode menuItems = objectMapper.readTree(menuResp.getBody()).get("items");
+        assertThat(menuItems).hasSize(2);
+        String dosaId = menuItems.get(0).get("id").asText();
+        String coffeeId = menuItems.get(1).get("id").asText();
+
+        String orderBody = """
+                {
+                  "restaurantId": "%s",
+                  "deliveryLatitude": 17.40,
+                  "deliveryLongitude": 78.50,
+                  "items": [
+                    {"menuItemId": "%s", "quantity": 1},
+                    {"menuItemId": "%s", "quantity": 1}
+                  ]
+                }
+                """.formatted(seededRestaurantId, dosaId, coffeeId);
+        ResponseEntity<String> orderResp = postJson("/api/orders", orderBody, customerToken, "menu-order-key");
+        assertThat(orderResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        JsonNode orderJson = objectMapper.readTree(orderResp.getBody());
+        assertThat(new BigDecimal(orderJson.get("totalAmount").asText())).isEqualByComparingTo("210.00");
+    }
+
+    private ResponseEntity<String> postJson(String path, String body, String token, String idempotencyKey) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        if (token != null) {
+            headers.setBearerAuth(token);
+        }
+        if (idempotencyKey != null) {
+            headers.set("Idempotency-Key", idempotencyKey);
+        }
+        return restTemplate.exchange(path, HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+    }
+
+    private void assertError(ResponseEntity<String> response, HttpStatus expectedStatus, String expectedCode)
+            throws Exception {
+        assertThat(response.getStatusCode()).isEqualTo(expectedStatus);
+        JsonNode json = objectMapper.readTree(response.getBody());
+        assertThat(json.get("status").asInt()).isEqualTo(expectedStatus.value());
+        assertThat(json.get("code").asText()).isEqualTo(expectedCode);
     }
 
     private ResponseEntity<String> getJson(String path, String token) {
