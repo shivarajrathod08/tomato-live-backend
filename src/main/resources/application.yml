@@ -69,3 +69,8 @@ tomato:
     expiry-poll-interval: ${WORKERS_EXPIRY_POLL_INTERVAL:5s}
     recovery-batch-size: ${WORKERS_RECOVERY_BATCH_SIZE:100}
     recovery-poll-interval: ${WORKERS_RECOVERY_POLL_INTERVAL:5s}
+  support:
+    api-key: ${GEMINI_API_KEY:}
+    base-url: ${SUPPORT_AI_BASE_URL:https://generativelanguage.googleapis.com}
+    model: ${SUPPORT_AI_MODEL:gemini-2.0-flash}
+    timeout-seconds: ${SUPPORT_AI_TIMEOUT_SECONDS:15}
