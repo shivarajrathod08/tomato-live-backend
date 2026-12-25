@@ -6,6 +6,7 @@ import com.tomatolive.customer.repository.CustomerRepository;
 import com.tomatolive.eval.dto.EvalActorsRequest;
 import com.tomatolive.eval.dto.EvalActorsResponse;
 import com.tomatolive.eval.dto.EvalActorsResponse.EvalActor;
+import com.tomatolive.eval.dto.EvalActorsResponse.EvalRiderActor;
 import com.tomatolive.order.repository.MenuItemRepository;
 import com.tomatolive.restaurant.repository.RestaurantRepository;
 import com.tomatolive.rider.repository.RiderRepository;
@@ -73,7 +74,7 @@ public class EvalActorsService {
         double lng = request.near().lng();
         int capacity = request.riderCapacity();
 
-        List<EvalActor> riders = new ArrayList<>(request.riders());
+        List<EvalRiderActor> riders = new ArrayList<>(request.riders());
         for (int i = 0; i < request.riders(); i++) {
             UUID userId = UUID.randomUUID();
             UUID riderId = UUID.randomUUID();
@@ -81,7 +82,8 @@ public class EvalActorsService {
             userRepository.insert(userId, email, passwordHash, ROLE_RIDER, now);
             riderRepository.insert(
                     riderId, userId, "Eval Rider " + i, capacity, true, lat, lng, now, now);
-            riders.add(new EvalActor(riderId, userId, jwtTokenService.issueAccessToken(userId, ROLE_RIDER)));
+            riders.add(new EvalRiderActor(
+                    riderId, userId, jwtTokenService.issueAccessToken(userId, ROLE_RIDER), capacity));
         }
 
         List<EvalActor> restaurants = new ArrayList<>(request.restaurants());
