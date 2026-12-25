@@ -15,12 +15,14 @@ import jakarta.validation.constraints.NotBlank;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -96,6 +98,22 @@ class GlobalExceptionHandlerTest {
                 .andExpect(content().string(not(containsString("IllegalStateException"))));
     }
 
+    @Test
+    void returnsStandardizedBadRequestForInvalidUuidPathParameter() throws Exception {
+        MockMvc mockMvc = buildMockMvc();
+
+        mockMvc.perform(get("/api/test/orders/not-a-uuid"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.timestamp").value("2026-12-21T10:00:00Z"))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Request validation failed."))
+                .andExpect(jsonPath("$.path").value("/api/test/orders/not-a-uuid"))
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.details").isArray());
+    }
+
     private MockMvc buildMockMvc() {
         return MockMvcBuilders.standaloneSetup(new FailingController())
                 .setControllerAdvice(new GlobalExceptionHandler(FIXED_CLOCK))
@@ -125,6 +143,11 @@ class GlobalExceptionHandlerTest {
         @GetMapping("/api/test/unexpected")
         String throwUnexpected() {
             throw new IllegalStateException("SELECT * FROM users WHERE secret='whsec_internal'");
+        }
+
+        @GetMapping("/api/test/orders/{id}")
+        String getById(@PathVariable UUID id) {
+            return id.toString();
         }
     }
 }
