@@ -226,7 +226,3 @@ Run a targeted IT:
 - **Rider offer rejection endpoint:** Service-level offer rejection and expiry reassignment are implemented; no public HTTP endpoint for explicit rider rejection is exposed.
 - **Offline packaging:** Building the executable JAR requires cached `spring-boot-buildpack-platform` / `spring-boot-loader-tools` artifacts or network access to Maven Central during `docker build`.
 - **Public deployment:** Not deployed to a public URL yet; Docker Compose and container build configuration are provided for deployment.
-
-## AI Usage Log
-
-This repository was developed iteratively using AI-assisted strict TDD (`RED -> GREEN -> REFACTOR`) across Cycles 1–40 covering identity/JWT/RBAC, order creation and idempotency, HMAC payment webhook verification and persistence, transactional outbox, Redis Streams producer/consumer, rider location/availability, dispatch offers and concurrency, background worker orchestration, evaluator bootstrap, SSE tracking, OpenAPI documentation, and deployment readiness. All production logic and contracts were verified by automated unit, contract, and disposable PostgreSQL/Redis integration tests.
