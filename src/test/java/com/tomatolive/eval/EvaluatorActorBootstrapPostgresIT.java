@@ -145,6 +145,8 @@ class EvaluatorActorBootstrapPostgresIT {
             UUID riderId = UUID.fromString(rider.get("id").asText());
             UUID userId = UUID.fromString(rider.get("user_id").asText());
             String token = rider.get("token").asText();
+            assertThat(rider.has("capacity")).isTrue();
+            assertThat(rider.get("capacity").asInt()).isEqualTo(2);
             assertThat(userRole(userId)).isEqualTo("RIDER");
 
             Map<String, Object> row = jdbcTemplate.queryForMap(
@@ -152,7 +154,7 @@ class EvaluatorActorBootstrapPostgresIT {
                             + "last_latitude, last_longitude, location_updated_at FROM riders WHERE id = ?",
                     riderId);
             assertThat(row.get("user_id")).isEqualTo(userId);
-            assertThat(row.get("capacity")).isEqualTo(2);
+            assertThat(row.get("capacity")).isEqualTo(rider.get("capacity").asInt());
             assertThat(row.get("active_assignments")).isEqualTo(0);
             assertThat(row.get("reserved_offers")).isEqualTo(0);
             assertThat(row.get("available")).isEqualTo(true);
@@ -169,6 +171,7 @@ class EvaluatorActorBootstrapPostgresIT {
             UUID userId = UUID.fromString(restaurant.get("user_id").asText());
             String token = restaurant.get("token").asText();
             assertThat(userRole(userId)).isEqualTo("RESTAURANT");
+            assertThat(restaurant.has("capacity")).isFalse();
             assertThat(jdbcTemplate.queryForObject(
                     "SELECT user_id FROM restaurants WHERE id = ?", UUID.class, restaurantId)).isEqualTo(userId);
             ResponseEntity<String> forbiddenOffers = getWithBearer(
@@ -181,6 +184,7 @@ class EvaluatorActorBootstrapPostgresIT {
             UUID userId = UUID.fromString(customer.get("user_id").asText());
             String token = customer.get("token").asText();
             assertThat(userRole(userId)).isEqualTo("CUSTOMER");
+            assertThat(customer.has("capacity")).isFalse();
             assertThat(jdbcTemplate.queryForObject(
                     "SELECT user_id FROM customers WHERE id = ?", UUID.class, customerId)).isEqualTo(userId);
             ResponseEntity<String> orderNotFound = getWithBearer("/api/orders/" + UUID.randomUUID(), token);
@@ -244,6 +248,8 @@ class EvaluatorActorBootstrapPostgresIT {
             String token = rider.get("token").asText();
             assertThat(token).isNotBlank();
             assertThat(tokens.add(token)).isTrue();
+            assertThat(rider.has("capacity")).isTrue();
+            assertThat(rider.get("capacity").asInt()).isEqualTo(2);
         }
 
         assertThat(countTable("users")).isEqualTo(100);
