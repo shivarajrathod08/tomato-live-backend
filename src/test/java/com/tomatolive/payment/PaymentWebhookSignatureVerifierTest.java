@@ -4,11 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.tomatolive.payment.service.PaymentWebhookSignatureVerifier;
 import com.tomatolive.shared.config.PaymentProperties;
 import com.tomatolive.shared.exception.ApiException;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,8 +25,6 @@ import org.springframework.http.HttpStatus;
 
 class PaymentWebhookSignatureVerifierTest {
 
-    private static final String VERIFIER_CLASS_NAME =
-            "com.tomatolive.payment.service.PaymentWebhookSignatureVerifier";
     private static final Path VERIFIER_SOURCE_PATH =
             Path.of("src/main/java/com/tomatolive/payment/service/PaymentWebhookSignatureVerifier.java");
     private static final String TEST_WEBHOOK_SECRET = "test-only-webhook-secret-for-hmac-sha256";
@@ -290,27 +286,11 @@ class PaymentWebhookSignatureVerifierTest {
                 });
     }
 
-    private void invokeVerify(byte[] rawBody, String signatureHeader) throws Throwable {
-        Object verifier = instantiateVerifier();
-        Method verifyMethod = verifier.getClass().getMethod("verify", byte[].class, String.class);
-        try {
-            verifyMethod.invoke(verifier, rawBody, signatureHeader);
-        } catch (InvocationTargetException exception) {
-            throw exception.getCause();
-        }
-    }
-
-    private Object instantiateVerifier() throws Exception {
-        Class<?> verifierClass;
-        try {
-            verifierClass = Class.forName(VERIFIER_CLASS_NAME);
-        } catch (ClassNotFoundException exception) {
-            throw new AssertionError("PaymentWebhookSignatureVerifier is not implemented yet.", exception);
-        }
-        Constructor<?> constructor = verifierClass.getConstructor(PaymentProperties.class, Clock.class);
+    private void invokeVerify(byte[] rawBody, String signatureHeader) {
         PaymentProperties properties = new PaymentProperties(TEST_WEBHOOK_SECRET, TOLERANCE_SECONDS);
         Clock fixedClock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
-        return constructor.newInstance(properties, fixedClock);
+        PaymentWebhookSignatureVerifier verifier = new PaymentWebhookSignatureVerifier(properties, fixedClock);
+        verifier.verify(rawBody, signatureHeader);
     }
 
     private String computeHmacSha256Hex(String secret, long timestamp, byte[] rawBody) {
