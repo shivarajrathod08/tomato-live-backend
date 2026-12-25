@@ -119,12 +119,7 @@ public class OrderStatusService {
         }
 
         if (order.status().equals(targetStatus)) {
-            if (ROLE_RESTAURANT.equals(role) && !RESTAURANT_TARGETS.contains(targetStatus)) {
-                throw forbidden();
-            }
-            if (ROLE_RIDER.equals(role) && !RIDER_TARGETS.contains(targetStatus)) {
-                throw forbidden();
-            }
+            requireRoleCanRequestStatus(role, targetStatus);
             return new OrderReadinessResponse(order.id(), order.status(), order.paymentStatus());
         }
 
@@ -136,12 +131,7 @@ public class OrderStatusService {
                     "Order cannot transition to " + targetStatus + ".");
         }
 
-        if (ROLE_RESTAURANT.equals(role) && !RESTAURANT_TARGETS.contains(targetStatus)) {
-            throw forbidden();
-        }
-        if (ROLE_RIDER.equals(role) && !RIDER_TARGETS.contains(targetStatus)) {
-            throw forbidden();
-        }
+        requireRoleCanRequestStatus(role, targetStatus);
 
         OffsetDateTime now = OffsetDateTime.now(clock);
         int updated = orderRepository.updateStatus(order.id(), targetStatus, now);
@@ -244,6 +234,15 @@ public class OrderStatusService {
             return objectMapper.writeValueAsString(payload);
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Failed to serialize dispatch outbox event payload.");
+        }
+    }
+
+    private void requireRoleCanRequestStatus(String role, String targetStatus) {
+        if (ROLE_RESTAURANT.equals(role) && !RESTAURANT_TARGETS.contains(targetStatus)) {
+            throw forbidden();
+        }
+        if (ROLE_RIDER.equals(role) && !RIDER_TARGETS.contains(targetStatus)) {
+            throw forbidden();
         }
     }
 
