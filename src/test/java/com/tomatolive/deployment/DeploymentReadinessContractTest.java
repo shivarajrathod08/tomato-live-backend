@@ -205,7 +205,7 @@ class DeploymentReadinessContractTest {
                 .contains("etaMinutes")
                 .contains("gemini-3.5-flash-lite")
                 .contains("AI Usage Log")
-                .contains("<DEPLOYED_URL>")
+                .contains("https://tomato-live-backend-md4k.onrender.com")
                 .contains("M1")
                 .contains("M7")
                 .contains("G2")
